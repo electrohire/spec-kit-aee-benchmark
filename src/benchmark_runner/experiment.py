@@ -85,6 +85,44 @@ def schedule(tasks, repeats, seed):
     return result
 
 
+def ordered_schedule(entries, tasks):
+    """An explicit ordered schedule (Study L, prospective 2026-11-29).
+
+    Where schedule() interleaves by seeded shuffle, a freeze may
+    instead carry the exact entry list its assignment artifact
+    prescribes — per-cluster arm orders fixed before any run. Entries
+    are validated fail-closed (known task, arm in the full
+    vocabulary, the attempt ID exactly the mint rule, no duplicate
+    attempts) and returned in the given order, unshuffled. The list
+    lives in the frozen config, so the freeze hash attests it: any
+    later reordering or substitution breaks freeze verification.
+    """
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("ordered schedule requires a non-empty entry list")
+    known = {t["instance_id"] for t in tasks}
+    seen = set()
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("ordered schedule entries must be mappings")
+        task_id, arm, repeat = entry.get("task_id"), entry.get("arm"), entry.get("repeat")
+        if task_id not in known:
+            raise ValueError(f"ordered schedule names unknown task {task_id!r}")
+        if arm not in ALL_ARMS:
+            raise ValueError(f"ordered schedule names unknown arm {arm!r}")
+        if not isinstance(repeat, int) or isinstance(repeat, bool) or repeat < 1:
+            raise ValueError("ordered schedule repeat must be a positive integer")
+        attempt_id = f"{task_id}--{arm}--r{repeat}"
+        if entry.get("attempt_id") != attempt_id:
+            raise ValueError(
+                f"ordered schedule attempt_id must follow the mint rule: {attempt_id}")
+        if attempt_id in seen:
+            raise ValueError(f"ordered schedule duplicates attempt {attempt_id}")
+        seen.add(attempt_id)
+        result.append(dict(entry))
+    return result
+
+
 def frozen_paths(root):
     paths = ["configs/experiment.yaml", "manifests/tasks.json", "manifests/versions.json",
              "docs/protocol.md", "uv.lock"]
@@ -99,8 +137,12 @@ def freeze(root, output):
     files = {name: source_hash(root/name) for name in frozen_paths(root)}
     config = yaml.safe_load((root/"configs/experiment.yaml").read_text())
     tasks = read_json(root/"manifests/tasks.json")
+    if config.get("schedule_mode") == "ordered":
+        entries = ordered_schedule(config.get("schedule_entries"), tasks["tasks"])
+    else:
+        entries = schedule(tasks["tasks"], config["repeats"], config["seed"])
     result = dict(schema_version=1, files=files, config=config, tasks=tasks,
-                  schedule=schedule(tasks["tasks"], config["repeats"], config["seed"]))
+                  schedule=entries)
     result["freeze_id"] = sha(canonical(result))
     write_json(output, result, exclusive=True)
     return result
