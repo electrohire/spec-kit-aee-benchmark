@@ -56,6 +56,7 @@ def parser():
             s.add_argument("--smoke", action="store_true")
     s = sub.add_parser("grade"); s.add_argument("store", type=Path)
     s.add_argument("--task-repo", type=Path, required=True); s.add_argument("--harness-repo", type=Path, required=True)
+    s = sub.add_parser("grade-fleet"); s.add_argument("store", type=Path)
     s = sub.add_parser("aggregate"); s.add_argument("store", type=Path); s.add_argument("output", type=Path)
     s.add_argument("--synthetic", action="store_true")
     s = sub.add_parser("article-table"); s.add_argument("report", type=Path)
@@ -87,6 +88,12 @@ def main(argv=None):
             versions = read_json(args.root/"manifests/versions.json")
             grade(Store(args.store), args.task_repo, args.harness_repo, versions["swebench_commit"], versions["tasks_commit"])
             result = {"status": "grading_finished"}
+        elif args.command == "grade-fleet":
+            from .fleet import grade_store
+            graded = grade_store(Store(args.store))
+            result = {"status": "fleet_grading_finished",
+                      "graded": [{"attempt_id": row["attempt_id"],
+                                  "resolved": row["resolved"]} for row in graded]}
         elif args.command == "aggregate":
             from .reporting import aggregate
             result = aggregate(Store(args.store), synthetic=args.synthetic)

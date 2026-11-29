@@ -22,7 +22,8 @@ from .context import (AUTHORED_TURN_EXCERPT_CHARS, OBSERVATION_MASK_RECENT_K,
                       cap_observation, extract_workspace_path, history_digest,
                       mask_history)
 from .experiment import verify_freeze, verifier_provenance_of
-from .isolation import DockerSandbox
+from .fleet import copy_path, is_fleet_task, validate_fleet_task
+from .isolation import DirectorySandbox, DockerSandbox
 from .residual import ResidualSession
 from .provider import (AttemptWallExpiredError, OpenAIProvider, ProviderError,
                        provider_spec, transport_policy)
@@ -1850,13 +1851,41 @@ def validate_live(manifest, smoke=False):
         check_credential(spec)
     if os.name == "nt":
         raise ValueError("live runs require Linux/WSL2 with Docker; offline commands support Windows")
-    subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=30)
+    scheduled_arms = {}
+    for entry in manifest.get("schedule", []):
+        scheduled_arms.setdefault(entry["task_id"], set()).add(entry["arm"])
+    image_tasks = []
     for task in manifest["tasks"]["tasks"]:
         if task.get("problem_statement", "").startswith("REHYDRATE_"):
             raise ValueError("hydrate issue text from pinned upstream before freezing live runs")
+        if is_fleet_task(task):
+            # B-3.1 fleet tasks execute in staged directory copies;
+            # there is no solver image to audit. Every scheduled arm's
+            # copy must already be staged before any attempt starts.
+            validate_fleet_task(task)
+            for arm in sorted(scheduled_arms.get(task["instance_id"], ())):
+                if not copy_path(task, arm).is_dir():
+                    raise RuntimeError(
+                        f"fleet task copy {copy_path(task, arm)} does not exist "
+                        f"for arm {arm}")
+            continue
         from .isolation import docker_args
         docker_args(task.get("image", ""), "preflight")
-        subprocess.run(["docker", "image", "inspect", task["image"]], check=True, capture_output=True, timeout=30)
+        image_tasks.append(task)
+    if image_tasks:
+        subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=30)
+        for task in image_tasks:
+            subprocess.run(["docker", "image", "inspect", task["image"]], check=True, capture_output=True, timeout=30)
+
+
+def make_sandbox(task, entry):
+    """The attempt's sandbox: a B-3.1 directory copy for fleet-repo
+    tasks, the digest-pinned Docker image sandbox for upstream tasks.
+    Resolved through the module globals so tests can substitute the
+    Docker sandbox exactly as before."""
+    if is_fleet_task(task):
+        return DirectorySandbox(copy_path(task, entry["arm"]), task["base_commit"])
+    return DockerSandbox(task["image"])
 
 
 def run(root, manifest, output, arm=None, smoke=False):
@@ -1886,6 +1915,10 @@ def run(root, manifest, output, arm=None, smoke=False):
 
         def ensure_setup(entry):
             if not construction_enabled(cfg):
+                return "proceed"
+            if is_fleet_task(tasks[entry["task_id"]]):
+                # Fleet tasks have no container workspace to construct:
+                # their setup is the staged directory copy itself.
                 return "proceed"
             # Cycle 1 C1-A1: baseline carve-out. Construction gating
             # applies only to arms whose phase plan consumes the
@@ -2009,7 +2042,7 @@ def run(root, manifest, output, arm=None, smoke=False):
             tick, result = time.monotonic(), {}
             status, reason = "completed", None
             try:
-                with DockerSandbox(tasks[entry["task_id"]]["image"]) as sandbox:
+                with make_sandbox(tasks[entry["task_id"]], entry) as sandbox:
                     # base commit equality prevents a patched image from masquerading as clean.
                     check = sandbox.execute("git rev-parse HEAD && git status --porcelain")
                     if check["exit_code"] or check["stdout"].strip() != tasks[entry["task_id"]]["base_commit"]:

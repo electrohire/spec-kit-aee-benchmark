@@ -75,3 +75,73 @@ class DockerSandbox:
 
     def __exit__(self, *exc):
         subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30)
+
+
+class DirectorySandbox:
+    """B-3.1 directory-copy sandbox for Study L fleet tasks.
+
+    The attempt executes directly in a per-arm clone of the task
+    repository at its base commit. Isolation is the copy itself — one
+    arm per copy, copies never shared — and there is deliberately no
+    container: no network or resource isolation is claimed, and the
+    details record says so. The Spec Kit workflow tree is staged in a
+    sibling directory (``<copy>.workflow``) so workflow assets never
+    enter the copy's git state or the attempt's patch, and it is torn
+    down when the attempt ends, mirroring container teardown.
+    """
+
+    def __init__(self, directory, base_commit=None):
+        self.directory = Path(directory)
+        self.base_commit = base_commit
+        self.workflow_dir = self.directory.parent / (self.directory.name + ".workflow")
+        self.details = None
+
+    def __enter__(self):
+        if not self.directory.is_dir():
+            raise RuntimeError(f"fleet task copy {self.directory} does not exist")
+        if self.base_commit is not None:
+            state = self.execute("git rev-parse HEAD && git status --porcelain")
+            if state["exit_code"] or state["stdout"].strip() != self.base_commit:
+                raise RuntimeError("fleet task copy is not a clean base checkout")
+        self.details = {
+            "sandbox": "directory",
+            "directory": str(self.directory),
+            "base_commit": self.base_commit,
+            "network": "unisolated (host process)",
+            "mounts": [],
+            "image": None,
+        }
+        return self
+
+    def execute(self, command, timeout=60):
+        # Present the harness's logical paths: /testbed is the copy,
+        # /workflow the sibling workflow tree, exactly as the frozen
+        # prompts and the runner's own commands name them.
+        command = command.replace("/workflow", str(self.workflow_dir))
+        command = command.replace("/testbed", str(self.directory))
+        result = subprocess.run(["bash", "-lc", command], cwd=self.directory,
+                                capture_output=True, timeout=timeout)
+        return {"exit_code": result.returncode,
+                "stdout": result.stdout.decode("utf-8", errors="replace"),
+                "stderr": result.stderr.decode("utf-8", errors="replace")}
+
+    def stage_workflow(self, root):
+        """Stage the same pristine asset allowlist as the container
+        sandbox, into the sibling workflow tree."""
+        if self.workflow_dir.exists():
+            raise RuntimeError("workflow tree already staged for this copy")
+        target = self.workflow_dir
+        for part in ("scripts/python", "templates"):
+            shutil.copytree(Path(root)/".specify"/part, target/".specify"/part,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        (target/".specify/memory").mkdir(parents=True)
+        shutil.copyfile(target/".specify/templates/constitution-template.md",
+                        target/".specify/memory/constitution.md")
+        init = subprocess.run(["git", "init", "-q"], cwd=target,
+                              capture_output=True, timeout=30)
+        (target/"specs").mkdir(exist_ok=True)
+        if init.returncode:
+            raise RuntimeError("workflow staging failed")
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.workflow_dir, ignore_errors=True)
