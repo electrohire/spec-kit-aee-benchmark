@@ -21,7 +21,7 @@ from .context import (AUTHORED_TURN_EXCERPT_CHARS, OBSERVATION_MASK_RECENT_K,
                       OBSERVATION_WRITE_CAP_BYTES, assemble_history,
                       cap_observation, extract_workspace_path, history_digest,
                       mask_history)
-from .experiment import verify_freeze
+from .experiment import verify_freeze, verifier_provenance_of
 from .isolation import DockerSandbox
 from .residual import ResidualSession
 from .provider import (AttemptWallExpiredError, OpenAIProvider, ProviderError,
@@ -33,9 +33,10 @@ from .store import RunLock, Store, canonical, read_json, sha, utc, write_json
 from .token_router import route_observation, try_retrieval
 from .tripwires import (HALT_STUDY, attempt_wall_expiry_reason,
                         phase_exhaustion_reason, record_tripwire)
-from .workflow import (AEE_PHASES, DeltaFormatError, assess, campaign_setup,
-                       compact_feedback, gate_outcome_of, grounded_claims,
-                       phase_prompt, phases, resolve_claim_submission)
+from .workflow import (AEE_ARMS, AEE_PHASES, DeltaFormatError, assess,
+                       campaign_setup, compact_feedback, gate_outcome_of,
+                       grounded_claims, phase_prompt, phases,
+                       resolve_claim_submission)
 
 
 class LimitHit(RuntimeError):
@@ -311,9 +312,62 @@ def construction_enabled(cfg):
     """Setup by construction (R-A1) applies when the campaign shares
     setup and the manifest does not opt out. The opt-out exists so a
     pre-amendment manifest keeps its recorded semantics; the Stage 1R
-    freeze opts in explicitly."""
+    freeze opts in explicitly. Under ``setup_key_scope: "arm"``
+    there is no shared setup to construct — each arm's first attempt
+    runs and freezes its own constitution phase — so construction
+    is disabled."""
     return bool(cfg.get("share_campaign_setup")) and bool(
-        cfg.get("campaign_setup_construction", True))
+        cfg.get("campaign_setup_construction", True)) and \
+        cfg.get("setup_key_scope") != "arm"
+
+
+def setup_key_for(cfg, base_key, arm):
+    """The PC-3 setup identity for one attempt. Recorded PC-3
+    semantics: one key per campaign and task, shared by both Spec
+    Kit arms. A freeze carrying ``setup_key_scope: "arm"``
+    namespaces the key by arm instead: a setup record frozen by
+    one arm is never reused by another. That is the Study L rule —
+    Arm D's authored setup is part of its priced treatment and
+    Arm C's setup is the pre-existing suite, so sharing across
+    the C/D boundary would move cost off Arm D's books."""
+    if cfg.get("setup_key_scope") == "arm":
+        return f"{base_key}::{arm}"
+    return base_key
+
+
+# Study L (2026-11-29): the phases in which the verifying artifacts
+# (specs, claims, task-specific tests) are authored — the AEE
+# assessed phases. Arm D's verifier production cost is metered over
+# exactly these phases of its own calls ledger.
+VERIFIER_AUTHORING_PHASES = AEE_PHASES
+
+
+def verifier_record(store, identity, arm, cfg):
+    """The attempt's verifier record (Study L arm distinction).
+
+    Provenance is the arm's registered rule (an identity-carried
+    value wins, so a freeze may state it explicitly). For Arm C the
+    suite genuinely pre-exists the task: its production cost is
+    null, recorded as the K-2 exception it is. For Arm D the cost
+    is never null: it is the charged tokens of the attempt's own
+    assessed phases, read from the calls ledger on the harness's
+    own accounting (unknown usage charged at reservation, as
+    everywhere). Human minutes are never recorded by the harness
+    (PC-1); they ride in the delivery record outside it."""
+    provenance = identity.get("verifier_provenance") or verifier_provenance_of(arm)
+    record = {"provenance": provenance, "production_cost": None}
+    if provenance == "authored_for_task":
+        calls = [c for c in store.events("calls")
+                 if c.get("attempt_id") == identity["attempt_id"]
+                 and c.get("phase") in VERIFIER_AUTHORING_PHASES]
+        record["production_cost"] = {
+            "tokens": attempt_token_usage(calls, cfg),
+            "human_minutes": None,
+            "basis": ("charged tokens of the attempt's assessed phases "
+                      "(specify, plan, tasks, implement), in which the specs, "
+                      "claims and task-specific tests are authored; every such "
+                      "token is also charged to the attempt itself (K-1)")}
+    return record
 
 
 def phase_guard_tripped(arm, phase, phase_calls, cfg):
@@ -1017,7 +1071,8 @@ def execute_attempt(root, task, arm, provider, sandbox, store, identity, cfg, ma
     # completion record is reused by later attempts in either Spec
     # Kit arm, which then issue zero setup calls.
     share_setup = bool(cfg.get("share_campaign_setup"))
-    setup_key = task.get("instance_id") or identity.get("task_id")
+    setup_key = setup_key_for(
+        cfg, task.get("instance_id") or identity.get("task_id"), arm)
     # Amendment 1 R-A3: set when the phase guard ends this attempt;
     # the patch is then extracted and graded as it stands.
     phase_exhausted = None
@@ -1037,7 +1092,7 @@ def execute_attempt(root, task, arm, provider, sandbox, store, identity, cfg, ma
         # only if its envelope expires before it completes.
         finalize_attempted = False
         prompt = phase_prompt(root, arm, phase)
-        if arm == "spec_kit_aee" and phase in AEE_PHASES:
+        if arm in AEE_ARMS and phase in AEE_PHASES:
             prompt += claims_instruction(root, delta=standing_bundle is not None)
         if share_setup and phase == "constitution" and arm != "baseline":
             frozen = campaign_setup(store, setup_key)
@@ -1287,7 +1342,7 @@ def execute_attempt(root, task, arm, provider, sandbox, store, identity, cfg, ma
                 store.append("campaign_setups", {**identity, "setup_key": setup_key,
                                                  "artifact": artifact, "record": model.last,
                                                  "timestamp": utc()})
-            if arm != "spec_kit_aee" or phase not in AEE_PHASES:
+            if arm not in AEE_ARMS or phase not in AEE_PHASES:
                 break
             # Workstream A2: resolve this completion's submission
             # against the standing bundle — a full bundle on the
@@ -1346,7 +1401,8 @@ def execute_attempt(root, task, arm, provider, sandbox, store, identity, cfg, ma
                 patch = sandbox.execute("git add -N . && git diff --binary HEAD", min(60, remaining(deadline)))
                 return {"patch": store.artifact(patch["stdout"].encode()), "assessment_outcome": gate_outcome,
                         "assessment_headline_outcome": outcome,
-                        "repair_count": repairs, "tool_calls": environment.tool_calls, "blocked": True}
+                        "repair_count": repairs, "tool_calls": environment.tool_calls, "blocked": True,
+                        "verifier": verifier_record(store, identity, arm, cfg)}
             if finalize_attempted:
                 # A force-advanced phase ends after its one artifact
                 # and its assessment; recovery rounds belong to
@@ -1366,7 +1422,8 @@ def execute_attempt(root, task, arm, provider, sandbox, store, identity, cfg, ma
         raise RuntimeError("patch extraction failed")
     result = {"patch": store.artifact(patch["stdout"].encode()), "assessment_outcome": gate_outcome,
               "assessment_headline_outcome": outcome,
-              "repair_count": repairs, "tool_calls": environment.tool_calls}
+              "repair_count": repairs, "tool_calls": environment.tool_calls,
+              "verifier": verifier_record(store, identity, arm, cfg)}
     if phase_exhausted is not None:
         result["phase_exhausted"] = phase_exhausted
     if gate_loop_exhausted:
@@ -1861,6 +1918,15 @@ def run(root, manifest, output, arm=None, smoke=False):
                 break
             identity = {**entry, "experiment_id": manifest["freeze_id"], "run_id": manifest["freeze_id"][:16],
                         "purpose": cfg["purpose"]}
+            # Study L: verifier provenance rides on the attempt
+            # identity (and so on every event the identity stamps);
+            # a schedule entry may state it explicitly, otherwise
+            # the arm's registered rule supplies it. Arms outside
+            # the registry get no key, exactly as before.
+            provenance = entry.get("verifier_provenance") or \
+                verifier_provenance_of(entry["arm"])
+            if provenance is not None:
+                identity["verifier_provenance"] = provenance
             if entry["attempt_id"] in outcomes:
                 if outcomes[entry["attempt_id"]]["status"] == "started":
                     store.append("attempts", {**identity, "status": "infrastructure_failure",

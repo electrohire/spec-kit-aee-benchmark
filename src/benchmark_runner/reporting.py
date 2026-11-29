@@ -115,10 +115,11 @@ def arm_token_totals(store, *, setup_share=False):
     Calls with purpose "campaign_setup" are construction, never scored,
     and are excluded here. With setup_share=True the symmetric R-A2
     treatment applies: each task's setup tokens are added once to each
-    Spec Kit arm ("spec_kit" and "spec_kit_aee" carry the same per-task
-    setup amount); the baseline arm is untouched. An arm whose scored
-    calls (or, when shared, the setup line) contain unknown usage with
-    no freeze reservation to charge reports None, never a guess."""
+    Spec Kit arm ("spec_kit", "spec_kit_aee" and "spec_kit_aee_authored"
+    carry the same per-task setup amount); the baseline arm is
+    untouched. An arm whose scored calls (or, when shared, the setup
+    line) contain unknown usage with no freeze reservation to charge
+    reports None, never a guess."""
     reservation = _freeze_reservation(store)
     arms = {}
     for call in store.events("calls"):
@@ -134,7 +135,7 @@ def arm_token_totals(store, *, setup_share=False):
             arms[arm] += charged
     line = campaign_setup_line(store)
     if setup_share:
-        for arm in ("spec_kit", "spec_kit_aee"):
+        for arm in ("spec_kit", "spec_kit_aee", "spec_kit_aee_authored"):
             if arm not in arms:
                 continue
             if arms[arm] is None or line["tokens"] is None:
@@ -260,9 +261,22 @@ def aggregate(store, *, synthetic=False):
             totals = dict.fromkeys(TOKEN_FIELDS, None)
         rows.append({**attempt, **totals, "cost": charge,
                      "resolved": grades.get(attempt["attempt_id"], {}).get("resolved")})
-    arms = {arm: metrics([r for r in rows if r["arm"] == arm]) for arm in ARMS}
+    # Arms observed in the store beyond the pilot set (Study L's
+    # authored arm) are reported as their own arm, never pooled into
+    # another arm's line; a three-arm store reports exactly as before.
+    observed_arms = list(ARMS) + sorted({r["arm"] for r in rows} - set(ARMS))
+    arms = {arm: metrics([r for r in rows if r["arm"] == arm]) for arm in observed_arms}
     comparisons = {}
-    for a, b in (("spec_kit", "baseline"), ("spec_kit_aee", "baseline"), ("spec_kit_aee", "spec_kit")):
+    pairs = [("spec_kit", "baseline"), ("spec_kit_aee", "baseline"),
+             ("spec_kit_aee", "spec_kit")]
+    for extra in observed_arms:
+        if extra not in ARMS:
+            # The C-2 contrast first: an extra arm is compared
+            # against each pilot arm, the pre-existing-verifier arm
+            # included, never silently dropped from the report.
+            pairs += [(extra, "baseline"), (extra, "spec_kit"),
+                      (extra, "spec_kit_aee")]
+    for a, b in pairs:
         comparisons[f"{a}_vs_{b}"] = {"differences": {k: difference(arms[a][k], arms[b][k])
             for k in ("resolved_rate", "total_cost", "cost_per_attempt", "cost_per_resolved")},
             "task_cluster_bootstrap": paired_bootstrap(rows, a, b)}
