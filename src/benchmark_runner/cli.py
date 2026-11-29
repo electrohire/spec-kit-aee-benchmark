@@ -49,6 +49,7 @@ def parser():
     s.add_argument("--count", type=int, default=20); s.add_argument("--seed", type=int, default=20260917)
     s.add_argument("--exclude", action="append", default=["sympy__sympy-20590", "django__django-11099"])
     s = sub.add_parser("freeze"); s.add_argument("output", type=Path)
+    s = sub.add_parser("freeze-wave-l0"); s.add_argument("output", type=Path)
     for command in ("dry-run", "run"):
         s = sub.add_parser(command); s.add_argument("manifest", type=Path)
         if command == "run":
@@ -76,6 +77,9 @@ def main(argv=None):
             write_json(args.output, result, exclusive=True)
         elif args.command == "freeze":
             result = freeze(args.root, args.output)
+        elif args.command == "freeze-wave-l0":
+            from .study_l import build_wave_l0_freeze
+            result = build_wave_l0_freeze(args.output, root=args.root)
         elif args.command in ("dry-run", "run"):
             manifest = verify_freeze(args.root, read_json(args.manifest))
             if args.command == "dry-run":
