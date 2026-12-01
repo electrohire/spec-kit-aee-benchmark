@@ -1,7 +1,7 @@
 {
   "config": {
     "attempt_cap_usd": 25,
-    "budget_authorization": "Development smoke under the Wave L-0 replacement window procedure (owner ruling 2026-12-01): one scored-path smoke attempt, cap 60,000 native tokens, recorded as smoke and never as production.",
+    "budget_authorization": "Development smoke under the Wave L-0 replacement window procedure (owner ruling 2026-12-01): one scored-path smoke attempt, cap 150,000 native tokens, recorded as smoke and never as production. The cap must exceed the runner's per-call reservation quantum (max_input_tokens 57,344 + max_output_tokens 8,192 = 65,536); the original 60,000 figure sat below it and no call could ever be made (first smoke run, 2026-12-01: limit at zero calls).",
     "context": 65536,
     "currency": "USD",
     "global_cap_usd": 100,
@@ -22,7 +22,7 @@
     },
     "program_caps": {
       "attempts": 1,
-      "native_tokens": 60000
+      "native_tokens": 150000
     },
     "provider_backend": "local",
     "purpose": "development_smoke",
@@ -103,7 +103,7 @@
     "solver_image_audit_evidence": "COPY_AUDIT AUDIT_PASS: 8/8 staged copies are clean base checkouts with no pre-staged workflow trees, copy-audit result record_sha256 8d7fc70b5acb18071e7b76d03be56e2b9ff51e486066cf31a420bf213424d65f (gatekeeper run 46742556956)",
     "solver_image_audit_verified": true,
     "timeout_seconds": 7200,
-    "token_cap": 60000,
+    "token_cap": 150000,
     "transport": {
       "base_backoff_seconds": 2.0,
       "max_backoff_seconds": 120.0,
@@ -111,7 +111,7 @@
       "max_total_backoff_seconds": 300.0,
       "min_request_gap_seconds": 1.0
     },
-    "wave_cap": 60000
+    "wave_cap": 150000
   },
   "files": {
     ".specify/extensions/aee/.github/CODEOWNERS": "c38814eee4b47a74abdf559cb626391190329b5e4072788dd02252f2e3c8a651",
@@ -487,7 +487,7 @@
     "src/benchmark_runner/workflow.py": "ef38ebfd8436f9e4ef5117c8b13857f1c0790ddf9892da18a94f78b2f3698834",
     "uv.lock": "7cef0c66d65f234495306f787c995847c0bc30a115a9247eaa461d8cbd8c1223"
   },
-  "freeze_id": "31ed5773159c645930f728bde272b7cb08ae754d7fa5bfbe0513c8c068968e30",
+  "freeze_id": "ed450037db009a8254ca002b2f8b299eb22b67c6e950fdd00a48879402d739a3",
   "notes": "Wave L-0 development-smoke manifest (superseding-freeze procedure, step 3): one real scored-path attempt against live Pair D serving on a throwaway copy, proving real_smoke for the production freeze. Not production; no Study L deliverable is produced by this run.",
   "schedule": [
     {
