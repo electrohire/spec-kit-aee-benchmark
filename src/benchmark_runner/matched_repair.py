@@ -1517,6 +1517,17 @@ def run_grade_smoke(calibration):
     return results
 
 
+def repair_schedule_arms(seed, variant):
+    """The matched-repair attempt order for one pair: the shared
+    diagnostic first, then the two repair arms in their seeded
+    shuffle order (deterministic in seed + variant). Both freeze
+    builders schedule through here, so the order has one
+    implementation the tests can pin behaviourally."""
+    arms = ["repair_ordinary", "repair_guided"]
+    random.Random(seed + len(variant)).shuffle(arms)
+    return ["diagnose"] + arms
+
+
 def build_smoke_freeze(output, calibration):
     """Build freeze v4 for the 3-attempt development smoke. `calibration` is the
     fixture calibration record (image refs + base commits). Runs every offline
@@ -1552,11 +1563,8 @@ def build_smoke_freeze(output, calibration):
              "tasks": [{"instance_id": pair_id, "repo": "matched-repair-fixture",
                         "base_commit": fixture["base_commit"], "problem_statement": problem_statement,
                         "image": fixture["image"], "language": "python"}]}
-    arms = ["repair_ordinary", "repair_guided"]
-    random.Random(seed + len(variant)).shuffle(arms)
-    ordered_arms = ["diagnose"] + arms
     schedule = [dict(task_id=pair_id, arm=arm, repeat=1, attempt_id=f"{pair_id}--{arm}")
-                for arm in ordered_arms]
+                for arm in repair_schedule_arms(seed, variant)]
     manifest = {
         "schema_version": 1,
         "files": {name: source_hash(ROOT / name) for name in frozen_paths(ROOT)},
@@ -1623,11 +1631,8 @@ def build_scored_freeze(output, calibration):
              "tasks": [{"instance_id": pair_id, "repo": "matched-repair-fixture",
                         "base_commit": fixture["base_commit"], "problem_statement": problem_statement,
                         "image": fixture["image"], "language": "python"}]}
-    arms = ["repair_ordinary", "repair_guided"]
-    random.Random(seed + len(variant)).shuffle(arms)
-    ordered_arms = ["diagnose"] + arms
     schedule = [dict(task_id=pair_id, arm=arm, repeat=1, attempt_id=f"{pair_id}--{arm}")
-                for arm in ordered_arms]
+                for arm in repair_schedule_arms(seed, variant)]
     manifest = {
         "schema_version": 1,
         "files": {name: source_hash(ROOT / name) for name in frozen_paths(ROOT)},
