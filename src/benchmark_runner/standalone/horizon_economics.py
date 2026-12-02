@@ -2,6 +2,12 @@
 
 Inputs are measured per-checkpoint calls and independent requirement grades.
 Cached input is a subset of prompt tokens. Unknown costs remain lower bounds.
+
+Standalone status (2026-12-02): this module is a standalone
+analysis tool in benchmark_runner.standalone. Nothing in the
+runner or the CLI invokes it and no run or report path consumes
+its outputs; it is kept, with its tests, as an explicitly labelled
+standalone tool rather than as harness machinery.
 """
 from collections import Counter
 

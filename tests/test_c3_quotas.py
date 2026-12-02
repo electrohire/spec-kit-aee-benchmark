@@ -18,7 +18,7 @@ stores and is reported in the amendment record.
 """
 import pytest
 
-from benchmark_runner.quotas import (
+from benchmark_runner.standalone.quotas import (
     CAPS,
     INSTALLMENT,
     SINGLE_DRAW,

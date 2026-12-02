@@ -32,6 +32,12 @@ may be quoted or enforced for it. The same abstention applies to
 any class or mode the table does not name — a cap is never
 invented. This mirrors the abstain-by-default rule for unmeasured
 classes established under claim C-4.
+
+Standalone status (2026-12-02): this module is a standalone
+analysis tool in benchmark_runner.standalone. Nothing in the
+runner or the CLI invokes it and no run or report path consumes
+its outputs; it is kept, with its tests, as an explicitly labelled
+standalone tool rather than as harness machinery.
 """
 import math
 from dataclasses import dataclass
