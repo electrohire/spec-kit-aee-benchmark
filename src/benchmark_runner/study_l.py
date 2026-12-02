@@ -30,6 +30,7 @@ from .experiment import (
 )
 from .fleet import validate_fleet_task
 from .preflight import PAIR_D_RECIPE
+from .serving import LOOPBACK_LOCAL_BASE_URL
 from .store import canonical, sha, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,7 +39,7 @@ WAVE_L0_SEED = 13871159217557998682
 TOKEN_CAP = 250000
 WAVE_BUDGET_TOKENS = 1870000
 COPY_ROOT = "/var/lib/runner/wave-l0-copies"
-LOCAL_BASE_URL = "http://127.0.0.1:8080/v1"
+LOCAL_BASE_URL = LOOPBACK_LOCAL_BASE_URL
 
 TASKS: list[dict[str, Any]] = [
     {
