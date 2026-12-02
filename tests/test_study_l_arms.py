@@ -374,3 +374,49 @@ def test_reporting_three_arm_store_is_unchanged(tmp_path):
     assert set(report["arms"]) == set(experiment.ARMS)
     assert set(report["comparisons"]) == {
         "spec_kit_vs_baseline", "spec_kit_aee_vs_baseline", "spec_kit_aee_vs_spec_kit"}
+
+
+# ---------------- telemetry schema (provider identity / call logging) ----------------
+
+def test_telemetry_enum_covers_every_arm_vocabulary():
+    # The provider validates call identity against schema.ARM_ENUM
+    # BEFORE any HTTP request and logs every call through the same
+    # enum. Every arm any campaign may name — the Study L vocabulary
+    # (experiment.ALL_ARMS) and the matched-repair vocabulary — must
+    # be in the enum, or an attempt dies on identity validation
+    # before its first call. Wave L-0 production halt, 2026-12-02:
+    # ARM_ENUM omitted spec_kit_aee_authored, so L-11 arm D recorded
+    # 'error' after 1.1 s with zero calls; this test is the census
+    # that closes the missed-list family.
+    from benchmark_runner.matched_repair import MATCHED_ARMS
+    from benchmark_runner.schema import ARM_ENUM
+    assert set(experiment.ALL_ARMS) <= set(ARM_ENUM)
+    assert set(MATCHED_ARMS) <= set(ARM_ENUM)
+
+
+def test_identity_and_call_validate_for_every_campaign_arm():
+    # Each Study L arm's identity must pass the up-front identity
+    # validation and a fully shaped call record must pass call
+    # validation, in the local-inference shape the fleet campaign
+    # actually logs (reasoning breakout present per the amended
+    # accounting; cost settled on the local basis).
+    from benchmark_runner.schema import validate_call, validate_identity
+    for arm in experiment.ALL_ARMS:
+        validate_identity({
+            "experiment_id": "e", "run_id": "r", "arm": arm,
+            "task_id": "L-11", "repeat": 1,
+            "attempt_id": f"L-11--{arm}--r1", "phase": "constitution"})
+        validate_call({
+            "experiment_id": "e", "run_id": "r", "arm": arm,
+            "task_id": "L-11", "repeat": 1,
+            "attempt_id": f"L-11--{arm}--r1", "phase": "constitution",
+            "call_id": "c", "request_id": None, "provider": "local",
+            "model": "m", "response_model": "m",
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:01+00:00",
+            "duration_seconds": 1.0, "input_tokens": 10,
+            "cached_input_tokens": 0, "output_tokens": 5,
+            "reasoning_tokens": 0, "unknown_reason": None,
+            "price_snapshot_id": "s", "cost_basis": "local_inference",
+            "currency": "USD", "cost": None, "retry": 0, "error": None,
+            "artifacts": {}})

@@ -5,7 +5,7 @@ import jsonschema
 # calls fail telemetry validation AFTER the HTTP request (money spent, call
 # never logged, budget never settled). provider.query() additionally validates
 # the identity up front so such a mismatch fails fast before any spend.
-ARM_ENUM = ["baseline", "spec_kit", "spec_kit_aee",
+ARM_ENUM = ["baseline", "spec_kit", "spec_kit_aee", "spec_kit_aee_authored",
             "diagnose", "repair_ordinary", "repair_guided", "repair_workflow"]
 
 CALL_SCHEMA = {
