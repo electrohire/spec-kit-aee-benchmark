@@ -26,6 +26,37 @@ def test_unknown_not_zero():
     assert cost(u, dict(input=1, cached_input=1, output=1)) is None
 
 
+def test_missing_reasoning_breakout_defaults_to_zero():
+    # Wave L-0 study amendment (owner decision 2026-12-01): the Pair D
+    # llama.cpp usage object is exactly {prompt_tokens, completion_tokens,
+    # prompt_tokens_details: {cached_tokens}, total_tokens}; it never emits
+    # completion_tokens_details, so the reasoning breakout defaults to 0 and
+    # the call is usage-known (reasoning output is inside completion_tokens).
+    u = native_usage({"usage": {"prompt_tokens": 2938, "completion_tokens": 116,
+                                 "prompt_tokens_details": {"cached_tokens": 0},
+                                 "total_tokens": 3054}})
+    assert u == dict(input_tokens=2938, cached_input_tokens=0, output_tokens=116,
+                     reasoning_tokens=0, unknown_reason=None)
+    assert cost(u, dict(input=1, cached_input=1, output=1)) is not None
+
+
+def test_missing_reasoning_still_unknown_when_a_counted_field_is_missing():
+    # The default applies only when input, cached input and output are all
+    # present; a missing counted field keeps the call unknown.
+    u = native_usage({"usage": {"prompt_tokens": 100,
+                                 "prompt_tokens_details": {"cached_tokens": 0}}})
+    assert u["output_tokens"] is None and u["reasoning_tokens"] is None
+    assert u["unknown_reason"]
+
+
+def test_reported_reasoning_breakout_is_kept():
+    u = native_usage({"usage": {"prompt_tokens": 100, "completion_tokens": 40,
+                                 "prompt_tokens_details": {"cached_tokens": 10},
+                                 "completion_tokens_details": {"reasoning_tokens": 25},
+                                 "total_tokens": 140}})
+    assert u["reasoning_tokens"] == 25 and u["unknown_reason"] is None
+
+
 def test_cumulative_delta():
     assert cumulative_delta(usage(200, 40, 60, 20), usage()) == usage()
     with pytest.raises(ValueError):
