@@ -189,13 +189,19 @@ def test_repair_arms_share_diagnostic_but_not_assessment():
 def test_schedule_diagnose_first_and_both_repairs():
     """Schedule must run diagnose first, then both repair arms (order of the
     two repairs is shuffled deterministically by seed)."""
-    import inspect
+    import random
     from benchmark_runner import matched_repair as mr
-    src = inspect.getsource(mr.build_smoke_freeze)
-    assert 'ordered_arms = ["diagnose"] + arms' in src
-    assert 'arms = ["repair_ordinary", "repair_guided"]' in src
-    # Shuffle is seeded deterministically.
-    assert 'random.Random(seed + len(variant)).shuffle(arms)' in src
+    project, variant, seed = mr.SMOKE_PAIR
+    arms = mr.repair_schedule_arms(seed, variant)
+    assert arms[0] == "diagnose"
+    assert set(arms[1:]) == {"repair_ordinary", "repair_guided"}
+    # The repair order is the seeded shuffle itself, not just any
+    # order: recompute it independently and require equality, and
+    # require the builder's order to be deterministic.
+    expected = ["repair_ordinary", "repair_guided"]
+    random.Random(seed + len(variant)).shuffle(expected)
+    assert arms == ["diagnose"] + expected
+    assert mr.repair_schedule_arms(seed, variant) == arms
 
 
 def test_attempt_ids_unique_per_arm():
@@ -222,7 +228,9 @@ def test_scored_freeze_excludes_smoke_pair():
     src = inspect.getsource(mr.build_scored_freeze)
     assert 'freeze-v5-scored.json' in src
     assert 'if (p, v, s) != SCORED_PAIR' in src
-    assert 'ordered_arms = ["diagnose"] + arms' in src
+    scored_arms = mr.repair_schedule_arms(mr.SCORED_PAIR[2], mr.SCORED_PAIR[1])
+    assert scored_arms[0] == "diagnose"
+    assert set(scored_arms[1:]) == {"repair_ordinary", "repair_guided"}
 
 
 def test_scored_v6_pairs_excludes_smoke_pair():
