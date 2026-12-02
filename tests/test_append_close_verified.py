@@ -23,8 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from benchmark_runner import ledger
-from benchmark_runner.ledger import append_close, verify_ledger
+from benchmark_runner.standalone import ledger
+from benchmark_runner.standalone.ledger import append_close, verify_ledger
 
 
 def _legacy_append_close(path, campaign, opening, spend, metrics,

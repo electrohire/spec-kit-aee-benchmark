@@ -1,6 +1,6 @@
 import pytest
 
-from benchmark_runner.horizon_economics import compare, trajectory
+from benchmark_runner.standalone.horizon_economics import compare, trajectory
 
 
 def point(index, tokens, passed=None, unsafe=0):
