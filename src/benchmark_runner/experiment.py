@@ -5,30 +5,14 @@ from pathlib import Path
 
 import yaml
 
+from .arms import (
+    ALL_ARMS,
+    ARMS,
+    AUTHORED_ARM,
+    VERIFIER_PROVENANCE,
+    verifier_provenance_of,
+)
 from .store import canonical, read_json, sha, write_json
-
-ARMS = ("baseline", "spec_kit", "spec_kit_aee")
-# Study L (prospective, 2026-11-29): Arm D — spec-kit + AEE with the
-# specs, claims and task-specific tests authored for the task and
-# priced to the deliverable — is a fourth arm identity, distinct
-# from Arm C (``spec_kit_aee``: the same flow verifying against a
-# genuinely pre-existing suite). ARMS stays the pilot/default set;
-# ALL_ARMS is the full arm vocabulary a campaign may name.
-AUTHORED_ARM = "spec_kit_aee_authored"
-ALL_ARMS = ARMS + (AUTHORED_ARM,)
-# Verifier provenance per arm (experiment spec K-2 made mechanical):
-# recorded on every attempt identity, so C and D stay separate in
-# the store, in metering and in every report. ``none`` is the
-# recorded value for arms with no verifier rule; arms outside this
-# vocabulary (for example the matched-repair arms) have no
-# provenance and none is invented for them.
-VERIFIER_PROVENANCE = {"baseline": "none", "spec_kit": "none",
-                       "spec_kit_aee": "preexisting",
-                       AUTHORED_ARM: "authored_for_task"}
-
-
-def verifier_provenance_of(arm):
-    return VERIFIER_PROVENANCE.get(arm)
 
 
 SAFE_TASK_FIELDS = {"instance_id", "repo", "base_commit", "problem_statement", "image", "language"}

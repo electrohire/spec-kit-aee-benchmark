@@ -18,16 +18,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .arms import ARM_LETTERS, LETTER_ARMS
 from .store import Store, read_json, sha, utc
-
-
-ARM_LETTERS = {
-    "baseline": "A",
-    "spec_kit": "B",
-    "spec_kit_aee": "C",
-    "spec_kit_aee_authored": "D",
-}
-LETTER_ARMS = {letter: arm for arm, letter in ARM_LETTERS.items()}
 
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")

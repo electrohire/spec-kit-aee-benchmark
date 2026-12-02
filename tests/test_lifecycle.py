@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from benchmark_runner.lifecycle import ARMS, summarize
+from benchmark_runner.arms import ARMS
+from benchmark_runner.lifecycle import summarize
 from benchmark_runner.cli import main
 
 

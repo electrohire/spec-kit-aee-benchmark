@@ -41,6 +41,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .accounting import TOKEN_FIELDS, attempt_token_usage, request_prices
+from .arms import MATCHED_ARMS
 from .experiment import frozen_paths, source_hash
 from .isolation import docker_args
 from .store import Store, canonical, read_json, sha, utc, write_json
@@ -48,8 +49,6 @@ from .workflow import (AEE_PHASES, assess, gate_outcome_of, grounded_claims,
                        phase_prompt, phases)
 
 ROOT = Path(__file__).resolve().parents[2]
-
-MATCHED_ARMS = ("diagnose", "repair_ordinary", "repair_guided", "repair_workflow")
 
 # (before, after, seeded_requirements) — ported from scripts/matched_repair.py.
 #
@@ -1298,7 +1297,7 @@ def grade_run(run_dir, grade_fn=None):
         attempt = latest[attempt_id]
         if attempt_id in graded:
             continue
-        if attempt.get("arm") not in ("repair_ordinary", "repair_guided", "repair_workflow"):
+        if attempt.get("arm") not in REPAIR_DEPENDENT_ARMS:
             continue
         identity = {"attempt_id": attempt_id, "task_id": attempt["task_id"], "arm": attempt["arm"],
                     "experiment_id": manifest["freeze_id"], "run_id": manifest["freeze_id"][:16],

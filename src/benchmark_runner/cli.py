@@ -6,8 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .experiment import ALL_ARMS, freeze, select, verify_freeze
-from .matched_repair import MATCHED_ARMS
+from .arms import ALL_ARMS, MATCHED_ARMS
+from .experiment import freeze, select, verify_freeze
 from .store import Store, read_json, write_json
 from .verified_write import write_text_verified
 

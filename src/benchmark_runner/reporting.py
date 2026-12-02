@@ -4,7 +4,7 @@ import statistics
 from decimal import Decimal
 
 from .accounting import TOKEN_FIELDS, unique_calls
-from .experiment import ARMS
+from .arms import ARMS
 from .store import read_json, sha
 
 
