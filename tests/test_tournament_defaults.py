@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from benchmark_runner.quotas import CAPS, INSTALLMENT, SINGLE_DRAW
-from benchmark_runner.quotas import quota_for
+from benchmark_runner.standalone.quotas import CAPS, INSTALLMENT, SINGLE_DRAW
+from benchmark_runner.standalone.quotas import quota_for
 from benchmark_runner.runner import (
     GATE_LOOP_BUDGET_DEFAULT_CALLS, RESIDUAL_MEASURED_PHASES)
 

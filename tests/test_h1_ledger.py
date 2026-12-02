@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from benchmark_runner.ledger import (
+from benchmark_runner.standalone.ledger import (
     admit_opening, append_close, metric_audit, read_entries,
     verify_ledger)
 
