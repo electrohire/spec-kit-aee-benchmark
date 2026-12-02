@@ -1,3 +1,9 @@
+# SUPERSEDED (2026-12-02): one-campaign driver for a finished study.
+# The maintained entry point is the aee-bench CLI
+# (benchmark_runner.cli: preflight / select / freeze / freeze-wave-l0 /
+# dry-run / run / grade / grade-fleet / aggregate / lifecycle-report).
+# Kept as the historical record of its campaign; do not extend it and
+# do not use it for new campaigns.
 """Finish one preregistered free-local study after its calibration passes.
 
 Never retries failed calibration, resumes a partial scored campaign, merges a PR,

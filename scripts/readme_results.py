@@ -1,4 +1,5 @@
 """Render the prominent historical table from committed measured artifacts."""
+from benchmark_runner.arms import ARMS
 from benchmark_runner.markdown_presentation import format_markdown, write_markdown
 import argparse
 import json
@@ -44,7 +45,7 @@ def current_table(report,audit=None):
     text="\n\n### Current-version staged comparison\n\n"
     text+="**Harness validity finding (2026-10-18):** this attempt failed benchmark readiness for the intended completed-workflow comparison. The functional arithmetic calibration took about 71 minutes under a 120-minute allowance, yet scored milestones had only 40 minutes. Both structured arms made **zero implementation-phase model calls**. The retained zero-acceptance figures below must not be read as rejection of implemented Spec Kit/AEE workflows. [Investigation and corrective gate](reports/investigation/current-study-01-20261018/README.md).\n\n"
     text+="| Metric | Agent alone | Spec Kit (adapted) | Spec Kit + AEE (adapted) |\n|---|---:|---:|---:|\n"
-    arms=("baseline","spec_kit","spec_kit_aee")
+    arms=ARMS
     values=[report["arms"][a] for a in arms]
     delivery=[report["delivered_projects"][a] for a in arms]
     claims=[report["completion_opportunities"][a] for a in arms]
@@ -80,7 +81,7 @@ def table():
     text += "| After same-test repairs | " + " | ".join(f"{v['final_passed']}/{v['attempts']}" for v in rows) + " |\n"
     text += "| Tokens including repairs | " + " | ".join(f"{v['cumulative_total_tokens']:,}" for v in rows) + " |\n"
     text += "| Tokens per repaired-suite pass | " + " | ".join(f"{v['cumulative_tokens_per_correct_answer']:,.2f}" for v in rows) + " |\n"
-    arms = [long["arms"][a] for a in ("baseline", "spec_kit", "spec_kit_aee")]
+    arms = [long["arms"][a] for a in ARMS]
     text += "| TinyDB hidden milestones accepted | " + " | ".join(f"{v['hidden_final_passes']}/3" for v in arms) + " |\n"
     text += "| TinyDB tokens, lower bound | " + " | ".join(f"≥{v['known_total_tokens']:,}" for v in arms) + " |\n"
     text += "| TinyDB unknown token calls | " + " | ".join(str(v['unknown_calls']) for v in arms) + " |\n\n"
