@@ -1,3 +1,13 @@
+# RETIRED CALIBRATION ADAPTER - DO NOT USE FOR STUDY L.
+# This adapter served the finished current-study campaign with its
+# own historical serving shape (model "qwen3.8-27b", port 8081,
+# context 32768, thinking off). That shape is NOT a Study L serving
+# authority: the only Study L serving authority is the Pair D recipe
+# in src/benchmark_runner/preflight.py (alias qwen3.8-27b-q5,
+# context 65536, thinking preserved). Never use this file to serve
+# or calibrate a Study L campaign. The file remains because
+# maintained tests import its validators and the retired campaign
+# drivers below invoke it; it is not a live tool.
 """Current-version free local calibration and staged study, with no service changes.
 
 The historical runners and published freezes remain immutable. This adapter uses
