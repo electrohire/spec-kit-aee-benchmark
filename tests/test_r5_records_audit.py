@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from benchmark_runner.records_audit import (
+from benchmark_runner.standalone.records_audit import (
     audit_controls, recompute_attempt_tokens, verify_transfer)
 
 FIX = Path(__file__).parent / "fixtures" / "phase3" / "r5"

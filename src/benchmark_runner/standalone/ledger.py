@@ -15,6 +15,12 @@ Every campaign close also carries its per-outcome metrics
 string "undefined" when there were no resolved outcomes,
 never a silent omission — so the program's yield is as
 auditable as its spend.
+
+Standalone status (2026-12-02): this module is a standalone
+analysis tool in benchmark_runner.standalone. Nothing in the
+runner or the CLI invokes it and no run or report path consumes
+its outputs; it is kept, with its tests, as an explicitly labelled
+standalone tool rather than as harness machinery.
 """
 import hashlib
 import json

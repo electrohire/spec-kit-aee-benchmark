@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from benchmark_runner.verdicts import pooled_verdict
+from benchmark_runner.standalone.verdicts import pooled_verdict
 
 FIXTURE = (Path(__file__).parent / "fixtures" / "phase3"
            / "pooled_record.json")
