@@ -233,12 +233,12 @@ def test_history_rewrite_is_a_divergence():
     history.append(observation(0))
     session.view(history, CFG["max_input_tokens"])
     history[3] = {"role": "assistant", "content": "rewritten"}
+    raised = False
     try:
         session.view(history, CFG["max_input_tokens"])
     except ResidualSyncError:
-        pass
-    else:
-        raise AssertionError("rewritten history prefix did not raise")
+        raised = True
+    assert raised, "rewritten history prefix did not raise"
 
 
 # ---------- escapes: novel content always travels at full price ----------

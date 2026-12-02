@@ -167,13 +167,13 @@ def test_edited_genesis_standing_message_is_a_divergence():
     history.append(observation(0))
     history[2] = {"role": "user",
                   "content": "Current phase: specify\nedited"}
+    raised = False
     try:
         session.view(history, CAP, phase="specify")
     except ResidualSyncError:
-        pass
-    else:
-        raise AssertionError("edited genesis standing message "
-                             "did not raise a divergence")
+        raised = True
+    assert raised, ("edited genesis standing message "
+                    "did not raise a divergence")
 
 
 # ---------- the wiring seam (the ratified default) ----------

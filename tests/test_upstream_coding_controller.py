@@ -59,7 +59,9 @@ def test_schedule_pairs_all_twelve_endpoints_without_replacing_failed_arms():
 
 def test_native_admission_joins_original_receipts_echo_and_cleanup(tmp_path):
     _,_,value=admission(tmp_path)
-    controller.verify_native(tmp_path,value)
+    assert controller.verify_native(tmp_path,value) is None
+    with pytest.raises(AdmissionError):
+        controller.verify_native(tmp_path,dict(value,source_head='not-the-frozen-fixture'))
 
 
 @pytest.mark.parametrize('fault',['usage','timing','command','echo','cleanup','extra-request','outside-path'])
