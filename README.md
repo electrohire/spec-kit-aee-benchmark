@@ -4,7 +4,7 @@
 
 **The problem:** Claims that a structured workflow makes AI coding agents more accurate or cheaper are easy to assert and hard to check, because the arms are rarely run on the same tasks with the same model, graded independently, and charged for every call they make.
 
-* Same tasks, same model, three arms: a generic agent, Spec Kit, and Spec Kit + AEE run under one frozen setup, so any difference comes from the workflow rather than the setup.
+* Same tasks, same model, same frozen setup: the three-arm pilot (a generic agent, Spec Kit, and Spec Kit + AEE) plus the Study L fourth arm (Spec Kit + AEE with authored specs, claims and tests), so any difference comes from the workflow rather than the setup.
 * Independent grading: upstream labels and graders score the retained outputs, and they are never supplied to the agent being graded.
 * Every call counted: setup, failed, and scored calls all enter the token accounting, and calls with unknown usage stay visible as unknowns.
 * Failures stay on the record: stopped runs keep their full scheduled denominators, their retained costs, and the reason they stopped.
@@ -193,7 +193,7 @@ The importer produces JSON and Markdown tables. It checks artifact hashes and so
 
 **Status: runtime measurements, the six-task exploration and repairs, and the staged TinyDB comparison are complete.** Read the [measurement index and complete token ledger](reports/local/README.md), [small-task results](reports/local/gpu-20260917/README.md), and [longer-project results](reports/local/long-horizon-03/README.md).
 
-The long study produced no complete hidden milestone passes. Final feature coverage was 21/24 baseline, 5/24 Spec Kit, 3/24 combined; all three arms timed out and have incomplete exact usage. Six reserved long-study repair attempts were blocked before inference. The earlier small-task repairs ran and brought all arms to 5/6. These measurements do not demonstrate a workflow correctness or token-saving advantage. The original SWE-bench pilot (20 tasks × 3 repetitions × 3 arms) remains unrun.
+The long study produced no complete hidden milestone passes. Final feature coverage was 21/24 baseline, 5/24 Spec Kit, 3/24 combined; all three arms timed out and have incomplete exact usage. Six reserved long-study repair attempts were blocked before inference. The earlier small-task repairs ran and brought all arms to 5/6. These measurements do not demonstrate a workflow correctness or token-saving advantage. The original SWE-bench pilot (20 tasks × 3 repetitions × 3 arms) remains unrun. Those completed studies were three-arm; Study L is a four-arm campaign, adding the authored Spec Kit + AEE arm to the three pilot arms.
 
 The controller uses Spec Kit, Evaluator and AEE. Solver treatments are isolated. The maintenance-triage example is illustrative and is not benchmark evidence.
 
