@@ -163,7 +163,10 @@ def test_schema_accepts_local_inference_cost_basis():
              "price_snapshot_id": "local-inference", "cost_basis": "local_inference",
              "currency": "USD", "cost": "0", "retry": 0, "error": None,
              "artifacts": {"request": "x", "response": "y"}}
-    validate_call(event)
+    assert validate_call(event) is None
+    import jsonschema
+    with pytest.raises(jsonschema.ValidationError):
+        validate_call({**event, "arm": "not-an-arm"})
 
 
 def test_extract_text_prefers_content():

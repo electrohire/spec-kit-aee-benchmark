@@ -264,7 +264,10 @@ def test_validate_live_accepts_fleet_tasks_with_staged_copies(tmp_path, monkeypa
     copy.mkdir()
     task = fleet_task(copy_root=str(tmp_path))
     schedule = [{"task_id": "L-11", "arm": "spec_kit_aee"}]
-    validate_live(live_manifest([task], schedule))
+    assert validate_live(live_manifest([task], schedule)) is None
+    with pytest.raises(RuntimeError, match="does not exist"):
+        validate_live(live_manifest(
+            [task], [{"task_id": "L-11", "arm": "spec_kit_aee_authored"}]))
 
 
 def test_validate_live_refuses_a_missing_arm_copy(tmp_path, monkeypatch):

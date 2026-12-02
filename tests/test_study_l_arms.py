@@ -402,11 +402,11 @@ def test_identity_and_call_validate_for_every_campaign_arm():
     # accounting; cost settled on the local basis).
     from benchmark_runner.schema import validate_call, validate_identity
     for arm in experiment.ALL_ARMS:
-        validate_identity({
+        assert validate_identity({
             "experiment_id": "e", "run_id": "r", "arm": arm,
             "task_id": "L-11", "repeat": 1,
-            "attempt_id": f"L-11--{arm}--r1", "phase": "constitution"})
-        validate_call({
+            "attempt_id": f"L-11--{arm}--r1", "phase": "constitution"}) is None
+        assert validate_call({
             "experiment_id": "e", "run_id": "r", "arm": arm,
             "task_id": "L-11", "repeat": 1,
             "attempt_id": f"L-11--{arm}--r1", "phase": "constitution",
@@ -419,4 +419,10 @@ def test_identity_and_call_validate_for_every_campaign_arm():
             "reasoning_tokens": 0, "unknown_reason": None,
             "price_snapshot_id": "s", "cost_basis": "local_inference",
             "currency": "USD", "cost": None, "retry": 0, "error": None,
-            "artifacts": {}})
+            "artifacts": {}}) is None
+    import jsonschema
+    with pytest.raises(jsonschema.ValidationError):
+        validate_identity({
+            "experiment_id": "e", "run_id": "r", "arm": "not-an-arm",
+            "task_id": "L-11", "repeat": 1,
+            "attempt_id": "L-11--not-an-arm--r1", "phase": "constitution"})

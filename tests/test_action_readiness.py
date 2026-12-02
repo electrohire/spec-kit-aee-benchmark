@@ -38,7 +38,11 @@ def prepared(tmp_path):
 
 
 def test_complete_actual_grammar_binding(prepared):
-    current.validate_action_readiness(prepared)
+    assert current.validate_action_readiness(prepared) is None
+    result=json.loads((prepared/'transport/result.json').read_text())
+    result['physical_calls']=3
+    save(prepared/'transport/result.json',result)
+    with pytest.raises(ValueError):current.validate_action_readiness(prepared)
 
 
 @pytest.mark.parametrize('mutation',['count','actions','claims','protocol_hash','write_flag','write_hash','argv_flag','argv_hash','latency_protocol','latency_receipt','latency_schema','latency_unknown'])
