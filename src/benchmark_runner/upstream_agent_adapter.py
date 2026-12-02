@@ -14,6 +14,7 @@ import sys
 import time
 from types import SimpleNamespace
 
+from .serving import LOCAL_MODEL_NAME
 from .verified_write import write_text_verified
 
 
@@ -52,10 +53,23 @@ def safe_upstream():
         tool=BASH_TOOL, parse=parse_toolcall_actions, observe=format_toolcall_observation_messages)
 
 
+# The one explicitly restored worker this adapter may be admitted
+# to (a one-time restoration, already consumed): the admission
+# check below compares the worker binding against these recorded
+# coordinates and admits nothing else. Named (2026-12-02) so the
+# recorded values read as the admission facts they are, not as
+# stray literals.
+RESTORED_WORKER_ENDPOINT = 'http://127.0.0.1:52301'
+RESTORED_WORKER_PID = 64756
+
+# The upstream adapter's default context budget (Limits.context).
+DEFAULT_CONTEXT_TOKENS = 32768
+
+
 @dataclass(frozen=True)
 class Limits:
     maximum_calls: int = 208
-    context: int = 32768
+    context: int = DEFAULT_CONTEXT_TOKENS
     output: int = 8192
     timeout: int = 600
     seed: int = 20261019
@@ -109,7 +123,7 @@ class BoundNativeTransport:
         value = json.loads(binding_path.read_text())
         # One-time restoration already consumed. No arbitrary future worker or
         # router is admitted by an agent-selected JSON endpoint/name alone.
-        if value['endpoint'] != 'http://127.0.0.1:52301' or value['pid'] != 64756:
+        if value['endpoint'] != RESTORED_WORKER_ENDPOINT or value['pid'] != RESTORED_WORKER_PID:
             raise AdmissionError('not the explicitly restored existing worker')
         error_path=(root/'scripts/infrastructure_errors.py').resolve()
         if 'infrastructure_errors' in sys.modules:
@@ -176,10 +190,10 @@ class NativeToolModel:
         return kwargs
 
     def get_template_vars(self):
-        return dict(model_name='qwen3.8-27b')
+        return dict(model_name=LOCAL_MODEL_NAME)
 
     def serialize(self):
-        return dict(info=dict(config=dict(model=dict(model_name='qwen3.8-27b',
+        return dict(info=dict(config=dict(model=dict(model_name=LOCAL_MODEL_NAME,
             provider='single-attempt-bound-loopback', native_usage_only=True)),
             native_usage=dict(calls=self.n_calls, known_tokens_lower_bound=self.tokens,
                               usage_unknown=self.unknown_usage)))
@@ -192,7 +206,7 @@ class NativeToolModel:
         prepared = [{k:v for k,v in msg.items() if k != 'extra'} for msg in messages]
         # Same native sampling/seed for every registered arm; no secrets, SDK
         # provider fallback, retry, prompt cache mutation or service control.
-        request = dict(model='qwen3.8-27b', messages=prepared, tools=[self.upstream.tool],
+        request = dict(model=LOCAL_MODEL_NAME, messages=prepared, tools=[self.upstream.tool],
             tool_choice='required', parallel_tool_calls=False, temperature=.6, top_p=.95,
             top_k=20, min_p=0., presence_penalty=0., repeat_penalty=1., seed=self.limits.seed,
             max_tokens=self.limits.output, cache_prompt=False, chat_template_kwargs=dict(enable_thinking=False))
@@ -241,7 +255,7 @@ class NativeToolModel:
             # parser raises — fails closed as AdmissionError, the
             # adapter's named outcome. Nothing unnamed escapes.
             try:
-                if response.get('model') != 'qwen3.8-27b':
+                if response.get('model') != LOCAL_MODEL_NAME:
                     raise AdmissionError('native model identity changed')
                 choice = response['choices'][0]
                 if choice['finish_reason'] != 'tool_calls':

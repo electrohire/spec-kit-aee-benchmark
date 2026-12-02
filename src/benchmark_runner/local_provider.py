@@ -27,6 +27,7 @@ from decimal import Decimal
 
 from .accounting import TOKEN_FIELDS, native_usage
 from .context import estimate_tokens
+from .serving import DEFAULT_LOCAL_BASE_URL
 from .store import canonical, utc
 from .schema import validate_call, validate_identity
 from .provider import (AttemptWallExpiredError, ProviderError, paced_wait,
@@ -84,7 +85,7 @@ class _AttemptWallExpired(Exception):
 
 
 def base_url():
-    return os.environ.get("LOCAL_MODEL_BASE_URL", "http://localhost:8080/v1").rstrip("/")
+    return os.environ.get("LOCAL_MODEL_BASE_URL", DEFAULT_LOCAL_BASE_URL).rstrip("/")
 
 
 def server_root():
