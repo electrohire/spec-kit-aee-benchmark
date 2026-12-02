@@ -32,6 +32,16 @@ def native_usage(response):
         "reasoning_tokens": (u.get("completion_tokens_details") or {}).get("reasoning_tokens"),
         "unknown_reason": "provider omitted one or more usage details",
     }
+    # Study amendment (Wave L-0, owner decision 2026-12-01): a provider that
+    # reports input, cached-input and output counts but never emits a
+    # reasoning-token breakout (the Pair D llama.cpp usage object has no
+    # completion_tokens_details at all) is recorded with reasoning_tokens 0.
+    # Reasoning output is already counted inside completion_tokens, so
+    # attempt totals stay exact; only the breakout detail is lost. If any of
+    # the other three fields is missing, usage stays unknown as before.
+    if result["reasoning_tokens"] is None and all(
+            result[k] is not None for k in TOKEN_FIELDS[:3]):
+        result["reasoning_tokens"] = 0
     if all(result[k] is not None for k in TOKEN_FIELDS):
         result["unknown_reason"] = None
     return validate_usage(result)
