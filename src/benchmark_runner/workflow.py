@@ -7,14 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .arms import AEE_ARMS
 from .store import canonical, read_json, sha, utc, write_json
 
 PHASES = ("constitution", "specify", "plan", "tasks", "implement", "converge")
 AEE_PHASES = {"specify", "plan", "tasks", "implement"}
-# The arms that run the AEE/Evaluator phase discipline: Arm C and
-# Arm D (Study L, 2026-11-29) run identical phases and extensions;
-# they differ only in the verifier rule recorded per attempt.
-AEE_ARMS = ("spec_kit_aee", "spec_kit_aee_authored")
 
 
 def _require_bundle_entry_shapes(bundle, require_id=False):

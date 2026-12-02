@@ -10,8 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .accounting import cost, money, unique_calls, validate_usage
-
-ARMS = ("baseline", "spec_kit", "spec_kit_aee")
+from .arms import ALL_ARMS
 
 
 def artifact(root, ref):
@@ -83,15 +82,22 @@ def summarize(document, root):
     expected = set()
     for slot in schedule:
         key = tuple(slot[k] for k in ("project", "seed", "arm", "stage"))
-        if slot["arm"] not in ARMS or type(slot["stage"]) is not int or slot["stage"] < 1:
+        if slot["arm"] not in ALL_ARMS or type(slot["stage"]) is not int or slot["stage"] < 1:
             raise ValueError("invalid schedule")
         if key in expected:
             raise ValueError("duplicate schedule slot")
         expected.add(key)
+    # The milestone-parity rule binds the arms a schedule actually
+    # declares, in the canonical vocabulary's order: a three-arm
+    # document is checked across its three arms, a four-arm document
+    # (Study L, with the authored arm) across all four.
+    declared = [arm for arm in ALL_ARMS if any(k[2] == arm for k in expected)]
     for project, seed in {k[:2] for k in expected}:
-        stages = [{k[3] for k in expected if k[:3] == (project, seed, arm)} for arm in ARMS]
+        stages = [{k[3] for k in expected if k[:3] == (project, seed, arm)}
+                  for arm in declared
+                  if any(k[:3] == (project, seed, arm) for k in expected)]
         if not stages[0] or any(s != stages[0] for s in stages[1:]):
-            raise ValueError("schedule must declare the same milestones for all three arms")
+            raise ValueError("schedule must declare the same milestones for every arm it names")
     rows, calls_seen = {}, set()
     prices = document.get("scenario_prices_per_million")
     if prices is not None:
@@ -134,7 +140,7 @@ def summarize(document, root):
                   scope=document["scope"], arms={}, paired_trajectories=[],
                   caution="Descriptive evidence, not causal proof or truth certification. "
                           "API spend excludes hardware, energy and human labor; scenarios are hypothetical.")
-    for arm in ARMS:
+    for arm in declared:
         scheduled = [k for k in expected if k[2] == arm]
         selected = [rows[k] for k in sorted(rows) if k[2] == arm]
         calls = [c for item in selected for c in item["calls"]]
@@ -187,7 +193,8 @@ def summarize(document, root):
     # stages make trajectory success unknown, never a fabricated failure/pass.
     for project, seed in sorted({k[:2] for k in expected}):
         pair = dict(project=project, seed=seed, arms={})
-        for arm in ARMS:
+        for arm in [a for a in declared
+                    if any(k[:3] == (project, seed, a) for k in expected)]:
             keys = sorted(k for k in expected if k[:3] == (project, seed, arm))
             values = [rows.get(k) for k in keys]
             known_grades = bool(keys) and all(v is not None and v["cases"] is not None for v in values)

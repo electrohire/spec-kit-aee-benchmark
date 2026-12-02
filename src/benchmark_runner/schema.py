@@ -1,12 +1,15 @@
 """Public telemetry contract, independent from provider response schema."""
 import jsonschema
 
+from .arms import TELEMETRY_ARMS
+
 # Every arm the provider can log. The enum must cover every arm, otherwise paid
 # calls fail telemetry validation AFTER the HTTP request (money spent, call
 # never logged, budget never settled). provider.query() additionally validates
 # the identity up front so such a mismatch fails fast before any spend.
-ARM_ENUM = ["baseline", "spec_kit", "spec_kit_aee", "spec_kit_aee_authored",
-            "diagnose", "repair_ordinary", "repair_guided", "repair_workflow"]
+# Derived from benchmark_runner.arms (the single arm-vocabulary source), so a
+# new campaign arm enters this enum by construction, never by a second edit.
+ARM_ENUM = list(TELEMETRY_ARMS)
 
 CALL_SCHEMA = {
     "type": "object",

@@ -15,11 +15,20 @@ import subprocess
 import sys
 import re
 
+from .arms import ALL_ARMS
 from .project_assessment import assess_project
 from .store import Store, canonical, utc, write_json
 from .verified_write import write_bytes_verified
+from .workflow import PHASES as _WORKFLOW_PHASES
 
-PHASES=('constitution','specify','plan','tasks')
+# The upstream document phases: the canonical workflow phases that
+# produce an upstream document. Implementation and convergence are
+# workflow phases but produce no upstream document, so they are not
+# document phases here. Derived from workflow.PHASES (the single
+# phase source) so names and order can never drift from it;
+# tests/test_arm_vocabulary.py pins the resulting tuple.
+PHASES = tuple(phase for phase in _WORKFLOW_PHASES
+               if phase not in ("implement", "converge"))
 DOCUMENTS={'constitution':'.specify/memory/constitution.md',
     'specify':'specs/001-upstream/spec.md','plan':'specs/001-upstream/plan.md',
     'tasks':'specs/001-upstream/tasks.md','baseline':'notes/work-brief.md'}
@@ -90,7 +99,7 @@ def capture_document(environment, phase, out, *, reader_python, relative_path=No
 class Workflow:
     def __init__(self, source_root, out, arm, public_task, *, continuity_root=None, prior_context=None,
                  feature_number=1):
-        if arm not in ('baseline','spec_kit','spec_kit_aee'):
+        if arm not in ALL_ARMS:
             raise ValueError('unknown registered treatment')
         self.source_root,self.out=Path(source_root).resolve(),Path(out).resolve()
         if type(feature_number) is not int or not 1<=feature_number<=999:
