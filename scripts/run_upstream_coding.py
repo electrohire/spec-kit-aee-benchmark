@@ -1,3 +1,9 @@
+# SUPERSEDED (2026-12-02): one-campaign driver for a finished study.
+# The maintained entry point is the aee-bench CLI
+# (benchmark_runner.cli: preflight / select / freeze / freeze-wave-l0 /
+# dry-run / run / grade / grade-fleet / aggregate / lifecycle-report).
+# Kept as the historical record of its campaign; do not extend it and
+# do not use it for new campaigns.
 """Freeze or execute the registered upstream coding pilot; never resume a run.
 
 Freezing is offline/model-free except live GitHub CI readback. Scoring requires

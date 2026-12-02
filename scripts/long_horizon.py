@@ -1,3 +1,9 @@
+# SUPERSEDED (2026-12-02): one-campaign driver for a finished study.
+# The maintained entry point is the aee-bench CLI
+# (benchmark_runner.cli: preflight / select / freeze / freeze-wave-l0 /
+# dry-run / run / grade / grade-fleet / aggregate / lifecycle-report).
+# Kept as the historical record of its campaign; do not extend it and
+# do not use it for new campaigns.
 """Tool-backed staged TinyDB study. All inference is explicit localhost HTTP."""
 import argparse
 import io
