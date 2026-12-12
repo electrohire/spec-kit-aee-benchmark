@@ -20,3 +20,6 @@ RUN apt-get update -qq \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /opt/fleet-venv /opt/fleet-venv
 ENV PATH=/opt/fleet-venv/bin:$PATH VIRTUAL_ENV=/opt/fleet-venv PYTHONPATH=$PYTHONPATH_VALUE PIP_NO_INDEX=1 UV_OFFLINE=1
+# Debian /etc/profile resets PATH in login shells (bash -lc), dropping the
+# venv; profile.d runs after that reset (Decision 33).
+RUN printf 'export PATH=/opt/fleet-venv/bin:$PATH\n' > /etc/profile.d/fleet-venv.sh

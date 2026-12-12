@@ -114,6 +114,14 @@ def load_manifest(path=MANIFEST):
             raise ValueError(f"{c['cluster']}: base is not a full commit")
         if c["kind"] != ("uv" if spec.get("uv_sync_locked") else "pip"):
             raise ValueError(f"{c['cluster']}: kind drift")
+        extra = c.get("extra_requirements")
+        if extra:
+            if c["kind"] != "pip" or c["cluster"] not in ("L-16", "L-06"):
+                raise ValueError(f"{c['cluster']}: extra pins only for "
+                                 "evaluator clusters (Decision 33)")
+            path = MANIFEST.parent / extra["file"]
+            if sha256_bytes(path.read_bytes()) != extra["sha256"]:
+                raise ValueError(f"{c['cluster']}: extra pins hash drift")
     for key in ("base_image", "uv_image", "local_registry_image"):
         if not re.fullmatch(r"[^\s:]+:[^\s@]+@sha256:[0-9a-f]{64}",
                             manifest[key]) or ":latest@" in manifest[key]:
@@ -225,6 +233,12 @@ def main():
             (context / "pins" / out).write_bytes(shown.stdout)
         if not ok:
             continue
+        if c.get("extra_requirements"):
+            extra = (MANIFEST.parent
+                     / c["extra_requirements"]["file"]).read_bytes()
+            req = context / "pins" / "requirements.txt"
+            req.write_bytes(req.read_bytes().rstrip(b"\n") + b"\n" + extra)
+            row["extra_requirements"] = c["extra_requirements"]
         dockerfile = ROOT / "tools" / "fleet_images" / f"Dockerfile.{c['kind']}"
         row["dockerfile_sha256"] = sha256_bytes(dockerfile.read_bytes())
         tag = f"{image_repo(port, name)}:base-{c['base_commit'][:12]}"
@@ -335,10 +349,16 @@ def main():
                         + ["echo tools:$(command -v bash),$(command -v git),"
                            "$(command -v jq),$(command -v pwsh || echo pwsh-absent)",
                            "python --version",
+                           "echo python:$(command -v python)",
+                           "echo PATH=$PATH",
+                           "python -m pytest --version",
                            "git remote; git for-each-ref; ls /"]), timeout=120)
                 row["in_container_probe"] = probe
                 if probe["stdout"].count("absent:") != len(host_paths):
                     row["failures"].append("host path visible in container")
+                if "python:/opt/fleet-venv/bin/python" not in probe["stdout"]:
+                    row["failures"].append(
+                        "bash -lc python is not the venv python")
                 command = row["acceptance_command"]
                 suite = heartbeat(
                     f"oracle smoke {name}",
