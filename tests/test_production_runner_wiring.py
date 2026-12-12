@@ -86,7 +86,7 @@ def wire(monkeypatch, *, details=DOCKER, execute=None, provider=None):
                         lambda m, smoke=False: seen.__setitem__(
                             "validate", seen["validate"] + 1))
     monkeypatch.setattr(runner, "make_sandbox",
-                        lambda task, entry: FakeSandbox(details))
+                        lambda task, entry, **kw: FakeSandbox(details))
     monkeypatch.setattr(runner, "require_isolated_copy",
                         lambda path, base: seen["audits"].append((str(path), base))
                         or {"ok": True})

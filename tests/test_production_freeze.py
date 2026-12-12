@@ -102,6 +102,8 @@ def spec(wave="L-A", *, gates_verified=True):
                 "probe": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
             },
             "production_ledger_root": "/var/lib/runner/production-ledger",
+            "production_fleet_sandbox_image":
+                f"registry.example/fleet/python312@sha256:{DIGEST}",
         },
         "caps": {"per_attempt_tokens": 250_000, "wave_planning_tokens": scored - 100_000,
                  "tranche_tokens": scored + 1_000_000, "program_tokens": 41_000_000},
@@ -285,7 +287,8 @@ def test_cluster_manifests_hash_and_contents():
 def _script(freeze):
     return build_campaign_script(
         freeze, freeze_path="/var/lib/runner/freeze.json",
-        store_path="/var/lib/runner/wave-store", harness_root="/var/lib/runner/harness")
+        store_path="/var/lib/runner/wave-store", harness_root="/var/lib/runner/harness",
+        serve_record_path="/var/lib/runner/serve-record.json")
 
 
 def test_eligible_script_text_refuses_store_and_reports_progress():
@@ -296,14 +299,18 @@ def test_eligible_script_text_refuses_store_and_reports_progress():
     assert "date -u +%Y-%m-%dT%H:%M:%SZ" in script
     assert "clusters=2 attempts=8" in script and "step %s/3" in script
     assert freeze["freeze_id"] in script and "exact freeze_id" in script
-    assert "aee-bench --root" in script and "CANCEL" not in script
+    # The generated route is the fingerprinting long-job driver,
+    # never the bare runner.
+    assert "tools/production_campaign.py" in script
+    assert "--serve-record" in script and "aee-bench" not in script
+    assert "CANCEL" not in script
 
 
 def test_ineligible_and_p_scripts_have_no_runner_invocation():
     for freeze in (build_production_freeze(spec(gates_verified=False)),
                    build_production_freeze(spec("P"))):
         script = _script(freeze)
-        assert "aee-bench" not in script
+        assert "production_campaign.py" not in script
         assert "production ineligible" in script and "exit 2" in script
         assert "refusing existing store" in script
     assert "study_p_harness_identity_unimplemented" in _script(build_production_freeze(spec("P")))
@@ -313,7 +320,7 @@ def test_ineligible_and_p_scripts_have_no_runner_invocation():
     {"freeze_path": "relative.json"},
     {"store_path": "/tmp/x\nrm -rf /"},
     {"harness_root": ""},
-    {"runner_executable": "aee-bench; rm -rf /"},
+    {"runner_executable": "python3; rm -rf /"},
 ])
 def test_script_paths_and_executable_validated(kwargs):
     args = {"freeze_path": "/a/f.json", "store_path": "/a/store", "harness_root": "/a/h"}
@@ -336,3 +343,28 @@ def test_missing_ledger_config_is_a_named_gap_and_malformed_refuses():
     bad["runner_config"]["production_ledger_allocation"]["wave_tranche"] = {"wave_la": "tranche2"}
     with pytest.raises(ProductionFreezeError, match="wave 'L-A'"):
         build_production_freeze(bad)
+
+
+def test_fleet_image_is_a_named_gap_and_serve_record_required():
+    missing = spec()
+    del missing["runner_config"]["production_fleet_sandbox_image"]
+    freeze = build_production_freeze(missing)
+    assert freeze["production_eligible"] is False
+    assert freeze["production_gaps"] == ["production_fleet_sandbox_image_missing"]
+    bad = spec()
+    bad["runner_config"]["production_fleet_sandbox_image"] = "python:3.12"
+    with pytest.raises(ProductionFreezeError, match="digest-pinned"):
+        build_production_freeze(bad)
+    per_cluster = spec()
+    del per_cluster["runner_config"]["production_fleet_sandbox_image"]
+    per_cluster["clusters"][0]["sandbox_image"] = \
+        f"registry.example/fleet/own@sha256:{DIGEST}"
+    freeze = build_production_freeze(per_cluster)
+    assert freeze["production_eligible"] is True
+    fleet_task = next(t for t in freeze["tasks"]["tasks"]
+                      if t["task_kind"] == "fleet_repo")
+    assert fleet_task["sandbox_image"].endswith(f"own@sha256:{DIGEST}")
+    with pytest.raises(ProductionFreezeError, match="serve_record_path"):
+        build_campaign_script(
+            build_production_freeze(spec()), freeze_path="/a/f.json",
+            store_path="/a/store", harness_root="/a/h")
