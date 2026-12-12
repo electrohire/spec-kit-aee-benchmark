@@ -18,17 +18,53 @@ def docker_args(image, name):
             image, "-c", "sleep infinity"]
 
 
+def _decode(value):
+    return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value or "")
+
+
+def container_evidence(inspect, image):
+    """Isolation evidence in production_isolation's shape, taken only
+    from ``docker inspect`` output -- never from the argv we meant
+    to run or a manifest assertion."""
+    host = inspect.get("HostConfig") or {}
+    return {
+        "kind": "container",
+        "container_id": inspect.get("Id") or "",
+        "image": image,
+        "image_id": inspect.get("Image"),
+        "network_mode": host.get("NetworkMode"),
+        "cap_drop": list(host.get("CapDrop") or []),
+        "security_opt": list(host.get("SecurityOpt") or []),
+        "mounts": [{"source": m.get("Source"), "destination": m.get("Destination"),
+                    "type": m.get("Type"), "rw": m.get("RW")}
+                   for m in (inspect.get("Mounts") or [])],
+    }
+
+
 class DockerSandbox:
-    def __init__(self, image):
+    def __init__(self, image, runner=None):
         self.image = image
         self.name = "aee-bench-" + uuid.uuid4().hex
+        # Injected only by offline tests; production is subprocess.run.
+        self._runner = runner or subprocess.run
+        self.details = None
+        self.isolation_evidence = None
+
+    def _run(self, argv, **kwargs):
+        return self._runner(argv, **kwargs)
+
+    def _inspect(self):
+        result = self._run(["docker", "inspect", self.name],
+                           check=True, capture_output=True, timeout=20)
+        return json.loads(_decode(result.stdout))[0]
 
     def __enter__(self):
-        subprocess.run(docker_args(self.image, self.name), check=True, capture_output=True, timeout=120)
+        self._run(docker_args(self.image, self.name), check=True, capture_output=True, timeout=120)
         try:
-            details = json.loads(subprocess.check_output(["docker", "inspect", self.name], timeout=20))[0]
+            details = self._inspect()
             if details["Mounts"] or details["HostConfig"]["NetworkMode"] != "none":
                 raise RuntimeError("isolation verification failed")
+            self.isolation_evidence = container_evidence(details, self.image)
             self.details = {"image_id": details["Image"], "image": self.image,
                             "mounts": [], "network": "none"}
             return self
@@ -37,11 +73,11 @@ class DockerSandbox:
             raise
 
     def execute(self, command, timeout=60):
-        result = subprocess.run(["docker", "exec", self.name, "bash", "-lc", command],
-                                capture_output=True, timeout=timeout)
+        result = self._run(["docker", "exec", self.name, "bash", "-lc", command],
+                           capture_output=True, timeout=timeout)
         return {"exit_code": result.returncode,
-                "stdout": result.stdout.decode("utf-8", errors="replace"),
-                "stderr": result.stderr.decode("utf-8", errors="replace")}
+                "stdout": _decode(result.stdout),
+                "stderr": _decode(result.stderr)}
 
     def stage_workflow(self, root):
         """Copy a strict allowlist of pristine core assets, never controller memory."""
@@ -62,8 +98,8 @@ class DockerSandbox:
                 os.chmod(dirpath, 0o777)
                 for filename in filenames:
                     os.chmod(os.path.join(dirpath, filename), 0o666)
-            subprocess.run(["docker", "cp", str(target), self.name+":/workflow"],
-                           check=True, capture_output=True, timeout=30)
+            self._run(["docker", "cp", str(target), self.name+":/workflow"],
+                      check=True, capture_output=True, timeout=30)
             # /workflow is owned by the host uid while git runs as the
             # sandbox's root: mark it safe so later git commands (status, add,
             # commit) do not fail on dubious ownership.
@@ -74,7 +110,132 @@ class DockerSandbox:
                 raise RuntimeError("workflow staging failed")
 
     def __exit__(self, *exc):
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30)
+        self._run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30)
+
+
+class FleetContainerSandbox(DockerSandbox):
+    """Production fleet sandbox: one audited copy, ``docker cp`` only.
+
+    The per-arm copy is copied into a fresh digest-pinned,
+    network-none, cap-drop-ALL, no-new-privileges container at
+    ``/testbed``; nothing is bind-mounted, so sibling copies, the
+    source clones, the harness, and the records are not present in
+    the container's filesystem at all (not merely unmentioned in a
+    prompt).  The workflow allowlist stages at ``/workflow`` through
+    the inherited ``docker cp`` route.  The host copy is never
+    written by the attempt: the patch is extracted through
+    :meth:`execute` before teardown, exactly as for upstream tasks,
+    and the clean host copy remains what grading clones.
+
+    The container runs as the host uid/gid so the copied tree stays
+    writable with ALL capabilities dropped (no CAP_DAC_OVERRIDE, no
+    CAP_CHOWN to repair ownership with).  Evidence is re-read from
+    ``docker inspect`` after the copy lands and checked here, so a
+    container that acquired a mount, a network, or a capability is
+    torn down before any provider exists; the same record is what
+    ``production_isolation.production_sandbox_gate`` consumes.
+    """
+
+    def __init__(self, directory, base_commit, image, runner=None):
+        if not isinstance(image, str) or not image.strip():
+            raise ValueError(
+                "production fleet sandbox requires a digest-pinned image "
+                "(config production_fleet_sandbox_image or task "
+                "sandbox_image); none is invented or defaulted")
+        image = image.strip()
+        docker_args(image, "preflight")  # the harness's digest rule
+        if image.split("@sha256:")[0].endswith(":latest"):
+            raise ValueError(
+                "production fleet sandbox image must not be the :latest "
+                "tag, even with a digest: pin the versioned name by digest")
+        super().__init__(image, runner=runner)
+        self.directory = Path(directory)
+        self.base_commit = base_commit
+
+    def _args(self):
+        # Not --workdir=/testbed: Docker would create it root-owned,
+        # and with ALL capabilities dropped nobody could hand it to
+        # the attempt uid.  /testbed arrives by docker cp instead,
+        # carrying the copy's own ownership; exec names it per call.
+        args = ["--workdir=/" if a == "--workdir=/testbed" else a
+                for a in docker_args(self.image, self.name)]
+        # Insert before the image: docker_args ends [image, -c, sleep].
+        return args[:-3] + [
+            "--user", f"{os.getuid()}:{os.getgid()}",
+            "--env", "HOME=/tmp",
+        ] + args[-3:]
+
+    def execute(self, command, timeout=60):
+        result = self._run(
+            ["docker", "exec", "--workdir", "/testbed", self.name,
+             "bash", "-lc", command], capture_output=True, timeout=timeout)
+        return {"exit_code": result.returncode,
+                "stdout": _decode(result.stdout),
+                "stderr": _decode(result.stderr)}
+
+    def _checked_evidence(self):
+        evidence = container_evidence(self._inspect(), self.image)
+        failures = []
+        if evidence["mounts"]:
+            failures.append(f"mounts present: {evidence['mounts']}")
+        if evidence["network_mode"] != "none":
+            failures.append(f"network_mode is {evidence['network_mode']!r}")
+        if "ALL" not in evidence["cap_drop"]:
+            failures.append(f"cap_drop is {evidence['cap_drop']!r}, not ALL")
+        if "no-new-privileges" not in " ".join(
+                str(s) for s in evidence["security_opt"]):
+            failures.append("no-new-privileges is absent")
+        if not re.fullmatch(r"[0-9a-f]{12,64}", str(evidence["container_id"])):
+            failures.append("inspect carries no container id")
+        if failures:
+            raise RuntimeError(
+                "fleet container isolation verification failed: "
+                + "; ".join(failures))
+        return evidence
+
+    def __enter__(self):
+        if not self.directory.is_dir() or not (self.directory / ".git").is_dir():
+            raise RuntimeError(
+                f"fleet task copy {self.directory} is missing or is not a "
+                "standalone git directory")
+        self._run(self._args(), check=True, capture_output=True, timeout=120)
+        try:
+            self._checked_evidence()
+            # The image's own /testbed or /workflow, if any, is not
+            # this attempt's tree and must not ride along.
+            # As uid 0, the owner of / in any ordinary image; an
+            # image whose trees this cannot clear fails closed here
+            # rather than lending the attempt somebody else's tree.
+            self._run(["docker", "exec", "--user", "0:0", "--workdir", "/",
+                       self.name, "/bin/sh", "-c",
+                       "rm -rf /testbed /workflow"],
+                      check=True, capture_output=True, timeout=60)
+            self._run(["docker", "cp", str(self.directory),
+                       self.name + ":/testbed"],
+                      check=True, capture_output=True, timeout=600)
+            state = self.execute(
+                "git config --global --add safe.directory /testbed && "
+                "git rev-parse HEAD && git status --porcelain")
+            if state["exit_code"] or state["stdout"].strip() != self.base_commit:
+                raise RuntimeError(
+                    "fleet container does not contain a clean base checkout")
+            self.isolation_evidence = self._checked_evidence()
+            self.details = {
+                "sandbox": "fleet_container",
+                "directory": str(self.directory),
+                "base_commit": self.base_commit,
+                "image": self.image,
+                "image_id": self.isolation_evidence["image_id"],
+                "container_id": self.isolation_evidence["container_id"],
+                "mounts": [],
+                "network": "none",
+                "transfer": "docker cp (no mounts)",
+                "isolation_evidence": self.isolation_evidence,
+            }
+            return self
+        except BaseException:
+            self.__exit__()
+            raise
 
 
 class DirectorySandbox:

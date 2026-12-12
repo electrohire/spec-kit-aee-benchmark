@@ -23,7 +23,7 @@ from .context import (AUTHORED_TURN_EXCERPT_CHARS, OBSERVATION_MASK_RECENT_K,
                       mask_history)
 from .experiment import verify_freeze, verifier_provenance_of
 from .fleet import copy_path, is_fleet_task, validate_fleet_task
-from .isolation import DirectorySandbox, DockerSandbox
+from .isolation import DirectorySandbox, DockerSandbox, FleetContainerSandbox
 from .production_isolation import require_isolated_copy, require_production_sandbox
 from .production_ledger import ProductionLedger, validate_allocation_config
 from .residual import ResidualSession
@@ -1861,31 +1861,64 @@ def validate_live(manifest, smoke=False):
         if task.get("problem_statement", "").startswith("REHYDRATE_"):
             raise ValueError("hydrate issue text from pinned upstream before freezing live runs")
         if is_fleet_task(task):
-            # B-3.1 fleet tasks execute in staged directory copies;
-            # there is no solver image to audit. Every scheduled arm's
-            # copy must already be staged before any attempt starts.
+            # B-3.1 fleet tasks execute in staged directory copies.
+            # Every scheduled arm's copy must already be staged before
+            # any attempt starts.  A declared production config also
+            # names the digest-pinned container image each copy is
+            # copied into; absent or unpinned refuses here, before a
+            # store or a reservation exists, and the image joins the
+            # Docker existence check below.
             validate_fleet_task(task)
             for arm in sorted(scheduled_arms.get(task["instance_id"], ())):
                 if not copy_path(task, arm).is_dir():
                     raise RuntimeError(
                         f"fleet task copy {copy_path(task, arm)} does not exist "
                         f"for arm {arm}")
+            if _production_declared(cfg):
+                image_tasks.append({"image": _fleet_sandbox_image(task, cfg)})
             continue
         from .isolation import docker_args
         docker_args(task.get("image", ""), "preflight")
         image_tasks.append(task)
     if image_tasks:
         subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=30)
-        for task in image_tasks:
-            subprocess.run(["docker", "image", "inspect", task["image"]], check=True, capture_output=True, timeout=30)
+        for image in dict.fromkeys(task["image"] for task in image_tasks):
+            subprocess.run(["docker", "image", "inspect", image], check=True, capture_output=True, timeout=30)
 
 
-def make_sandbox(task, entry):
-    """The attempt's sandbox: a B-3.1 directory copy for fleet-repo
-    tasks, the digest-pinned Docker image sandbox for upstream tasks.
-    Resolved through the module globals so tests can substitute the
-    Docker sandbox exactly as before."""
+def _production_declared(cfg):
+    return cfg.get("production") is True or cfg.get("wave_id") in PRODUCTION_WAVES
+
+
+def _fleet_sandbox_image(task, cfg):
+    """The production fleet image: the task's ``sandbox_image`` when
+    it names one (fleet repos need not share an environment), else
+    config ``production_fleet_sandbox_image``; digest-pinned and
+    never defaulted.  Constructing the sandbox is the digest check,
+    so preflight and run time cannot drift."""
+    cfg = cfg or {}
+    image = task.get("sandbox_image") or cfg.get("production_fleet_sandbox_image")
+    # Raises on absent, unpinned, or :latest; the directory is not
+    # touched by construction.
+    return FleetContainerSandbox(".", task.get("base_commit"), image).image
+
+
+def make_sandbox(task, entry, *, cfg=None, production=False):
+    """The attempt's sandbox.
+
+    Non-production semantics are exactly as before: a B-3.1
+    directory copy for fleet-repo tasks, the digest-pinned Docker
+    image sandbox for upstream tasks.  A declared production run
+    copies the fleet copy into a fresh network-none container
+    instead (``FleetContainerSandbox``), failing closed when no
+    digest-pinned image is named.  Resolved through the module
+    globals so tests can substitute the Docker sandbox exactly as
+    before."""
     if is_fleet_task(task):
+        if production:
+            return FleetContainerSandbox(
+                copy_path(task, entry["arm"]), task["base_commit"],
+                _fleet_sandbox_image(task, cfg))
         return DirectorySandbox(copy_path(task, entry["arm"]), task["base_commit"])
     return DockerSandbox(task["image"])
 
@@ -1912,7 +1945,7 @@ def _production_context(manifest):
     production_ledger validates, keyed by the config's wave_id, is
     required and never derived or defaulted."""
     cfg = manifest.get("config") or {}
-    if cfg.get("production") is not True and cfg.get("wave_id") not in PRODUCTION_WAVES:
+    if not _production_declared(cfg):
         return None
     if manifest.get("kind") == "production_freeze" \
             and manifest.get("production_eligible") is not True:
@@ -2032,7 +2065,14 @@ def _gate_production_sandbox(task, entry, sandbox):
     return require_production_sandbox(details, evidence)
 
 
-def run(root, manifest, output, arm=None, smoke=False):
+def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
+    # before_attempt, when given, is called with the schedule entry
+    # immediately before that attempt's reservation and started
+    # event -- the production long-job driver's per-cluster Pair D
+    # fingerprint gate lives there, so a refusal halts the run with
+    # no reservation, no started event, and no provider for the
+    # cluster it refused.  Attempts already terminal or pre-skipped
+    # never reach it.
     verify_freeze(root, manifest)
     production = _production_context(manifest)
     validate_live(manifest, smoke)
@@ -2182,6 +2222,8 @@ def run(root, manifest, output, arm=None, smoke=False):
                                                        "timestamp": utc()})
                         break
                     continue
+            if before_attempt is not None:
+                before_attempt(entry)
             if production is not None:
                 # Full ceiling reserved before the started event and
                 # any provider: a HardStop records its tripwire and
@@ -2198,7 +2240,8 @@ def run(root, manifest, output, arm=None, smoke=False):
             status, reason = "completed", None
             provider_created = False
             try:
-                with make_sandbox(tasks[entry["task_id"]], entry) as sandbox:
+                with make_sandbox(tasks[entry["task_id"]], entry, cfg=cfg,
+                                  production=production is not None) as sandbox:
                     # base commit equality prevents a patched image from masquerading as clean.
                     check = sandbox.execute("git rev-parse HEAD && git status --porcelain")
                     if check["exit_code"] or check["stdout"].strip() != tasks[entry["task_id"]]["base_commit"]:

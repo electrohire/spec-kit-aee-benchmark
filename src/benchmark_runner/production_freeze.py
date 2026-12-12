@@ -219,6 +219,11 @@ def _validate_cluster(raw: Any, wave_id: str) -> dict[str, Any]:
         _positive_int(oracle["timeout_seconds"], f"{where}.oracle.timeout_seconds")
         if "image" in cluster or "hydration" in cluster:
             _fail(f"{where}: fleet tasks must not carry a SWE image/hydration record")
+        if cluster.get("sandbox_image") is not None:
+            image = _text(cluster["sandbox_image"], f"{where}.sandbox_image")
+            if not _IMAGE.fullmatch(image) or ":latest@" in image:
+                _fail(f"{where}.sandbox_image must be digest-pinned as "
+                      "name@sha256:<64 hex>, never :latest")
     elif kind == "swe_bench":
         # The bank placeholder is not a task.  Require the completed,
         # pinned hydration record rather than fetching or guessing it.
@@ -272,6 +277,8 @@ def _task_for(cluster: dict[str, Any]) -> dict[str, Any]:
     }
     if cluster["task_kind"] == "fleet_repo":
         task["copy_root"] = cluster["copy_root"]
+        if cluster.get("sandbox_image"):
+            task["sandbox_image"] = cluster["sandbox_image"]
         task["acceptance"] = {"kind": "test_suite", "command": cluster["oracle"]["command"]}
         validate_fleet_task(dict(task))
     else:
@@ -482,6 +489,19 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
     else:
         _absolute_path(config["production_ledger_root"],
                        "spec.runner_config.production_ledger_root")
+    # Production fleet copies run in a fresh network-none container
+    # (runner.FleetContainerSandbox), never as a host directory
+    # process, so a freeze with fleet clusters and no digest-pinned
+    # image is not runnable and must not call itself eligible.
+    fleet_image = config.get("production_fleet_sandbox_image")
+    if any(t["task_kind"] == "fleet_repo" and not t.get("sandbox_image")
+           for t in tasks) and fleet_image is None:
+        gaps.append("production_fleet_sandbox_image_missing")
+    if fleet_image is not None and (
+            not isinstance(fleet_image, str) or not _IMAGE.fullmatch(fleet_image)
+            or ":latest@" in fleet_image):
+        _fail("spec.runner_config.production_fleet_sandbox_image must be "
+              "digest-pinned as name@sha256:<64 hex>, never :latest")
     config.update({
         "production": True,
         "schema_version": 1,
@@ -582,12 +602,19 @@ def _absolute_path(value: str, where: str) -> str:
 
 
 def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_path: str,
-                          harness_root: str, runner_executable: str = "aee-bench") -> str:
+                          harness_root: str, serve_record_path: str | None = None,
+                          runner_executable: str = "python3") -> str:
     """Render (never run) a fail-closed campaign script.
 
     The script refuses an existing store, requires the freeze ID as its
     sole argument, prints UTC-timestamped countable progress, and exits 2
     without any runner invocation when the freeze is production ineligible.
+    An eligible script runs the production long-job driver
+    (``tools/production_campaign.py``), never the bare runner, so the
+    per-cluster Pair D fingerprint cannot be bypassed by the generated
+    route; it therefore requires the serve record the fingerprint
+    reads its launch-side fields from.  ``runner_executable`` is the
+    Python interpreter that carries the harness environment.
     """
     verify_production_freeze(freeze)
     freeze_path = _absolute_path(freeze_path, "freeze_path")
@@ -595,6 +622,12 @@ def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_pat
     harness_root = _absolute_path(harness_root, "harness_root")
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", runner_executable):
         _fail("runner_executable must be a plain name or path")
+    if freeze["production_eligible"]:
+        if serve_record_path is None:
+            _fail("an eligible campaign script requires serve_record_path: "
+                  "the per-cluster Pair D fingerprint reads its "
+                  "launch-side fields from the serve record")
+        serve_record_path = _absolute_path(serve_record_path, "serve_record_path")
     attempts = len(freeze["schedule"])
     clusters = len(freeze["tasks"]["tasks"])
     lines = [
@@ -623,8 +656,10 @@ def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_pat
         ]
     else:
         lines += [
-            f'progress 2 "running {attempts} scheduled attempts in frozen order"',
-            f'{shlex.quote(runner_executable)} --root "$HARNESS_ROOT" run "$FREEZE_PATH" "$STORE_PATH"',
+            f'progress 2 "running {attempts} scheduled attempts in frozen order, Pair D fingerprint before each cluster"',
+            f'SERVE_RECORD_PATH={shlex.quote(serve_record_path)}',
+            'if [ ! -f "$SERVE_RECORD_PATH" ]; then echo "serve record missing: $SERVE_RECORD_PATH" >&2; exit 2; fi',
+            f'{shlex.quote(runner_executable)} "$HARNESS_ROOT/tools/production_campaign.py" --root "$HARNESS_ROOT" campaign "$FREEZE_PATH" "$STORE_PATH" --serve-record "$SERVE_RECORD_PATH"',
             'progress 3 "runner returned; verdicts must be read from the store, not this wrapper"',
             'echo "CAMPAIGN_SCRIPT_DONE payload_exit_code=0"',
         ]
