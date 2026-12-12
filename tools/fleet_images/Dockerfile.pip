@@ -1,0 +1,21 @@
+# Per-cluster fleet sandbox image (pip). Builder stage holds only the
+# base commit's hash-pinned requirements; the final stage copies the
+# venv, never the pins or any target tree. See manifest.json.
+FROM python:3.12.6-slim-bookworm@sha256:ad48727987b259854d52241fac3bc633574364867b8e20aec305e6e7f4028b26 AS builder
+COPY pins/requirements.txt /pins/requirements.txt
+RUN python -m venv /opt/fleet-venv \
+ && /opt/fleet-venv/bin/python -m pip install --no-cache-dir --require-hashes -r /pins/requirements.txt
+
+FROM python:3.12.6-slim-bookworm@sha256:ad48727987b259854d52241fac3bc633574364867b8e20aec305e6e7f4028b26
+ARG CLUSTER
+ARG REPO
+ARG BASE_COMMIT
+ARG PYTHONPATH_VALUE=""
+LABEL org.spec-kit-aee-benchmark.fleet-cluster=$CLUSTER \
+      org.spec-kit-aee-benchmark.fleet-repo=$REPO \
+      org.spec-kit-aee-benchmark.fleet-base=$BASE_COMMIT
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends bash git jq ca-certificates curl procps ripgrep unzip \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /opt/fleet-venv /opt/fleet-venv
+ENV PATH=/opt/fleet-venv/bin:$PATH VIRTUAL_ENV=/opt/fleet-venv PYTHONPATH=$PYTHONPATH_VALUE PIP_NO_INDEX=1
