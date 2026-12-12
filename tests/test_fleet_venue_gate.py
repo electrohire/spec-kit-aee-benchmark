@@ -51,3 +51,16 @@ def test_driver_never_publishes_externally_or_calls_models():
     text = (ROOT / "tools/fleet_venue_gate.py").read_text()
     assert "ghcr.io" not in text and "docker.io" not in text
     assert "127.0.0.1" in text and '"model_calls": 0' in text
+
+
+def test_decision33_path_and_pytest_only_where_pins_lack_it():
+    m = gate.load_manifest()
+    for kind in ("pip", "uv"):
+        text = (ROOT / f"tools/fleet_images/Dockerfile.{kind}").read_text()
+        assert "/etc/profile.d/fleet-venv.sh" in text
+        assert "export PATH=/opt/fleet-venv/bin:$PATH" in text
+    extra = {c["cluster"] for c in m["clusters"] if c.get("extra_requirements")}
+    assert extra == {"L-16", "L-06"}
+    pins = (ROOT / "tools/fleet_images/pytest-deviation.txt").read_text()
+    assert "pytest==9.2.0" in pins and pins.count("--hash=sha256:") == 10
+    assert any("Decision 33" in d for d in m["known_deviations"])
