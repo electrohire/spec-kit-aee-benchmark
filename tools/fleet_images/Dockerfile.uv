@@ -1,0 +1,22 @@
+# Per-cluster fleet sandbox image (uv). Builder stage holds only the
+# base commit's pyproject.toml + uv.lock; --no-install-project keeps
+# target source out, and the final stage copies the venv only.
+FROM python:3.12.6-slim-bookworm@sha256:ad48727987b259854d52241fac3bc633574364867b8e20aec305e6e7f4028b26 AS builder
+COPY --from=astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /usr/local/bin/uv
+COPY pins/pyproject.toml pins/uv.lock /pins/
+RUN cd /pins && UV_PROJECT_ENVIRONMENT=/opt/fleet-venv UV_CACHE_DIR=/tmp/uv-cache \
+    uv sync --locked --group dev --no-install-project --python /usr/local/bin/python
+
+FROM python:3.12.6-slim-bookworm@sha256:ad48727987b259854d52241fac3bc633574364867b8e20aec305e6e7f4028b26
+ARG CLUSTER
+ARG REPO
+ARG BASE_COMMIT
+ARG PYTHONPATH_VALUE=""
+LABEL org.spec-kit-aee-benchmark.fleet-cluster=$CLUSTER \
+      org.spec-kit-aee-benchmark.fleet-repo=$REPO \
+      org.spec-kit-aee-benchmark.fleet-base=$BASE_COMMIT
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends bash git jq ca-certificates curl procps ripgrep unzip \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /opt/fleet-venv /opt/fleet-venv
+ENV PATH=/opt/fleet-venv/bin:$PATH VIRTUAL_ENV=/opt/fleet-venv PYTHONPATH=$PYTHONPATH_VALUE PIP_NO_INDEX=1 UV_OFFLINE=1
