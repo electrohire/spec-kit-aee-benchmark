@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from verify_release_benchmarks import battery_rescore_basis
 from benchmark_runner.release_gate import compare, validate, canonical_sha
 
 
@@ -49,8 +51,7 @@ def check(root):
         for bundle in bundles:
             for frozen in bundle['frozen_records'].values():
                 bound_file(frozen,'reports/aee-validation/')
-            if bundle.get('rescore_exact_match') is not True or bundle.get('rescore_fields')!=bundle.get('frozen_fields'):
-                raise ValueError('recorded battery re-score is not an exact reproduction')
+        battery_rescore_basis(value,key[0],bundles)
         return value
     baselines={}
     for entry in read(root/'benchmarks/releases/accepted-baselines.json')['baselines']:
