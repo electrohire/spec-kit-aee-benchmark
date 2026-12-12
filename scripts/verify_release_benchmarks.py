@@ -12,6 +12,7 @@ does not authenticate physical measurements beyond the protected
 publication/audit process.
 """
 import argparse
+import copy
 import hashlib
 import json
 import re
@@ -25,6 +26,46 @@ from benchmark_runner.release_gate import compare, canonical_sha
 REPO = 'electrohire/spec-kit-aee-benchmark'
 GOVERNANCE_STANDARD = 'policy-v2-governance'
 GOVERNANCE_POLICY = 'benchmarks/releases/policy-v2.json'
+
+# Owner Decision 12, 2026-12-12: one disclosed exception, engine 1.7.0
+# only. The frozen originals predate the lane-1 computation and carry the
+# headline copy (iterate); every engine at or after 1.6.0 computes pass.
+# Fail closed on any other repository, version, bundle set, field or value.
+ENGINE_170_AMENDMENT = dict(id='engine-1.7.0-lane-1-2026-12-12',
+    release_version='1.7.0', field='lane_1.outcome', frozen='iterate', rescore='pass')
+ENGINE_170_BUNDLES = frozenset((
+    'current-20261019-matched-02', 'current-20261019-matched-03',
+    'current-20261019-matched-04', 'current-20261019-external-hallucinations-01',
+    'current-20261019-external-hallucinations-02'))
+ENGINE_170_DISTRIBUTIONS = frozenset((
+    'applied_epistemic_engineering-1.7.0-py3-none-any.whl',
+    'applied_epistemic_engineering-1.7.0.tar.gz'))
+
+
+def battery_rescore_basis(evidence, repository, bundles):
+    """Return 'exact' or the one amendment id; raise on anything else."""
+    if all(b.get('rescore_exact_match') is True and b.get('rescore_fields') == b['frozen_fields']
+           for b in bundles):
+        if 'gate_amendment' in evidence:
+            raise ValueError('exact battery must not claim a gate amendment')
+        return 'exact'
+    distributions = evidence.get('build', {}).get('distributions')
+    if (repository != 'electrohire/applied-epistemic-engineering'
+            or evidence.get('gate_amendment') != ENGINE_170_AMENDMENT
+            or evidence.get('release_version') != '1.7.0'
+            or not isinstance(distributions, dict)
+            or frozenset(distributions) != ENGINE_170_DISTRIBUTIONS
+            or frozenset(b.get('bundle') for b in bundles) != ENGINE_170_BUNDLES
+            or len(bundles) != len(ENGINE_170_BUNDLES)):
+        raise ValueError('recorded battery re-score is not an exact reproduction')
+    for bundle in bundles:
+        expected = copy.deepcopy(bundle['frozen_fields'])
+        if expected.get('lane_1', {}).get('outcome') != 'iterate':
+            raise ValueError('amended battery frozen lane-1 outcome is not iterate')
+        expected['lane_1']['outcome'] = 'pass'
+        if bundle.get('rescore_exact_match') is not False or bundle.get('rescore_fields') != expected:
+            raise ValueError('amended battery differs beyond lane_1.outcome iterate to pass')
+    return ENGINE_170_AMENDMENT['id']
 
 
 def decode(raw):
@@ -150,8 +191,7 @@ def resolve_governance(entry, repository, commit, artifact_sha256, revision, get
             raise ValueError('frozen battery record shape changed')
         if actual != bundle['frozen_fields']:
             raise ValueError('frozen battery record does not match the recorded evidence')
-        if bundle.get('rescore_exact_match') is not True or bundle.get('rescore_fields') != bundle['frozen_fields']:
-            raise ValueError('recorded battery re-score is not an exact reproduction')
+    rescore_basis = battery_rescore_basis(evidence, repository, bundles)
     suites = evidence['suites']
     engine_runs = decode(get(f'https://api.github.com/repos/{repository}/actions/runs?head_sha={commit}&per_page=100'))['workflow_runs']
     if not any(r['head_sha'] == commit and r['path'] == '.github/workflows/ci.yml' and r['status'] == 'completed' and r['conclusion'] == 'success' for r in engine_runs):
@@ -168,7 +208,7 @@ def resolve_governance(entry, repository, commit, artifact_sha256, revision, get
     decision = dict(schema='release-governance-decision-v2', standard=GOVERNANCE_STANDARD,
         release_allowed=True, status='pass_governance',
         policy_sha256=canonical_sha(policy), evidence_sha256=entry['evidence']['sha256'],
-        checks=dict(build_run_id=build['build_run_id'], detector_bundles=len(bundles),
+        checks=dict(build_run_id=build['build_run_id'], detector_bundles=len(bundles), battery_rescore_basis=rescore_basis,
                     engine_ci='success', harness_suite=f"{harness['passed']} passed, {harness['failed']} failed"),
         benchmark_ci_at_revision=benchmark_ci,
         limitation=policy['limitations'])

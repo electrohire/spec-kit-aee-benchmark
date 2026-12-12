@@ -236,3 +236,39 @@ def test_governance_approval_blocks_on_tampered_or_unproven_evidence(fault):
     repo,commit,artifact,get=governance_fixtures(fault)
     with pytest.raises(ValueError):
         verifier.resolve(repo,commit,artifact,get)
+
+
+def _amended_battery():
+    import copy
+    fields=dict(outcome='iterate',lane_1=dict(outcome='iterate',threshold=0.7,
+        claims_at_or_above_threshold=1,claims_below_threshold=0),direct_score=0.9)
+    bundles=[]
+    for name in sorted(verifier.ENGINE_170_BUNDLES):
+        rescore=copy.deepcopy(fields); rescore['lane_1']['outcome']='pass'
+        bundles.append(dict(bundle=name,frozen_fields=copy.deepcopy(fields),
+            rescore_fields=rescore,rescore_exact_match=False))
+    evidence=dict(gate_amendment=dict(verifier.ENGINE_170_AMENDMENT),release_version='1.7.0',
+        build=dict(distributions={n:'a'*64 for n in verifier.ENGINE_170_DISTRIBUTIONS}))
+    return evidence,'electrohire/applied-epistemic-engineering',bundles
+
+
+def test_engine_170_amendment_allows_only_disclosed_lane_1_change():
+    evidence,repo,bundles=_amended_battery()
+    assert verifier.battery_rescore_basis(evidence,repo,bundles)=='engine-1.7.0-lane-1-2026-12-12'
+
+
+@pytest.mark.parametrize('fault',['other_repo','other_version','other_bundle','extra_diff',
+    'wrong_value','exact_claimed','missing_amendment','other_distribution','frozen_pass'])
+def test_engine_170_amendment_fails_closed_on_neighbors(fault):
+    evidence,repo,bundles=_amended_battery()
+    if fault=='other_repo': repo='electrohire/spec-kit-aee'
+    elif fault=='other_version': evidence['release_version']='1.7.1'
+    elif fault=='other_bundle': bundles[0]['bundle']='current-20261019-matched-99'
+    elif fault=='extra_diff': bundles[0]['rescore_fields']['direct_score']=0.8
+    elif fault=='wrong_value': bundles[0]['rescore_fields']['lane_1']['outcome']='block'
+    elif fault=='exact_claimed': bundles[0]['rescore_exact_match']=True
+    elif fault=='missing_amendment': del evidence['gate_amendment']
+    elif fault=='other_distribution': evidence['build']['distributions']['extra.whl']='b'*64
+    elif fault=='frozen_pass': bundles[0]['frozen_fields']['lane_1']['outcome']='pass'
+    with pytest.raises(ValueError):
+        verifier.battery_rescore_basis(evidence,repo,bundles)
