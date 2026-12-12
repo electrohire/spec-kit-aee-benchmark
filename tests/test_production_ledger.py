@@ -12,7 +12,7 @@ import pytest
 from benchmark_runner.production_ledger import (
     HardStop, LedgerError, ProductionLedger, build_blinded_bundle,
     capture_audit, delete_bundle, independent_denominator, normalize_diff,
-    decision_23_allocation, preserve_attempt, validate_allocation_config,
+    decision_23_allocation, decision_26_allocation, preserve_attempt, validate_allocation_config,
     verify_preserved)
 from benchmark_runner.store import Store
 from benchmark_runner.tripwires import behavior_for, classify_halt
@@ -530,3 +530,33 @@ def test_decision_23_missing_actuals_fail_closed(overrides, match):
         _d23(**overrides)
     with pytest.raises(LedgerError, match="actuals only"):
         decision_23_allocation()
+
+
+def test_decision_26_opening_recorded_spend_and_disclosure():
+    ledger = ProductionLedger(decision_26_allocation())
+    assert ledger.committed("program") == 4_610_173
+    assert ledger.committed("tranche1") == 4_100_000
+    assert ledger.committed("tranche2") == 0
+    assert ledger.committed("wave:L-0") == 1_250_000
+    by_id = {e["id"]: e for e in ledger.entries()}
+    assert by_id["opening:probe"]["tokens"] == 193_956
+    assert "not an exact actual" in by_id["opening:probe"]["basis"]
+    assert by_id["opening:overhead"]["measurement"] == "UNMEASURED"
+    assert ledger.recorded_spend_disclosure() == {
+        "program_cap_scope": "recorded spend",
+        "overhead_measurement": "UNMEASURED",
+        "establishes_total_including_overhead": False}
+    # Extras/probe do not consume Tranche 2 scored capacity.
+    assert ledger.ensure_plan_fits("L-A", 40, 250_000)["planned_tokens"] == 10_000_000
+
+
+def test_decision_26_unmeasured_and_opening_charges_fail_closed():
+    cfg = decision_26_allocation(); cfg["overhead"]["tokens"] = 1
+    with pytest.raises(LedgerError, match="UNMEASURED"):
+        ProductionLedger(cfg)
+    cfg = decision_26_allocation(); cfg["opening_charges"][1]["id"] = cfg["opening_charges"][0]["id"]
+    with pytest.raises(LedgerError, match="unique"):
+        ProductionLedger(cfg)
+    cfg = decision_26_allocation(); cfg["opening_charges"][0]["allocation"] = "tranche2"
+    with pytest.raises(LedgerError, match="match its tranche"):
+        ProductionLedger(cfg)
