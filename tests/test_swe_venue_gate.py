@@ -168,9 +168,19 @@ def test_solver_dockerfile_flattens_and_restores_config():
         "Env": ["PATH=/opt/bin:/usr/bin", "A=b $c"], "Cmd": ["/bin/bash"],
         "Entrypoint": None, "WorkingDir": "/testbed", "User": "",
         "Labels": {"k": "v"}, "ExposedPorts": {}, "Volumes": None})
-    assert "FROM scratch\nCOPY --from=pruned / /" in text
-    assert 'ENV "PATH"="/opt/bin:/usr/bin"' in text and "\\$c" in text
-    assert 'CMD ["/bin/bash"]' in text and "WORKDIR /testbed" in text
+    # Prune stage only: no scratch COPY or WORKDIR (rerun3 yielded
+    # 2 layers); flattening is export/import, config is metadata.
+    assert "FROM scratch" not in text and "WORKDIR" not in text
+    config = {"Env": ["PATH=/opt/bin:/usr/bin", "A=b $c"],
+              "Cmd": ["/bin/bash"], "Entrypoint": None,
+              "WorkingDir": "/testbed", "User": "",
+              "Labels": {"k": "v"}, "ExposedPorts": {}, "Volumes": None}
+    argv = gate.import_argv("/tmp/x.tar", "img:tag", config)
+    assert argv[:2] == ["docker", "import"] and argv[-2:] == ["/tmp/x.tar", "img:tag"]
+    changes = argv[3::2][:len(gate.config_instructions(config))]
+    assert 'ENV "PATH"="/opt/bin:/usr/bin"' in changes
+    assert any("\\$c" in c for c in changes)
+    assert 'CMD ["/bin/bash"]' in changes and "WORKDIR /testbed" in changes
     with pytest.raises(ValueError):
         gate.solver_dockerfile(TAG, {})
     with pytest.raises(ValueError):
