@@ -97,12 +97,13 @@ PROGRAM_ONLY = "program_only"
 OUTSIDE_PROGRAM = "outside_program"
 
 # Extras are real spend against the cap whatever they are called.
-EXTRA_KINDS = ("smoke", "unfiled", "equipment_retry", "overhead",
+EXTRA_KINDS = ("smoke", "unfiled", "diagnostic", "equipment_retry", "overhead",
                "probe", "analysis", "other_extra")
 
 _OPENING_LINES = ("seed", "overhead", "probe")
 _CONFIG_KEYS = {"ruling_id", "program_cap", "tranche_caps", "wave_caps",
                 "wave_tranche", "extras_allocation", *_OPENING_LINES}
+_OPTIONAL_CONFIG_KEYS = {"opening_charges"}
 
 _STREAM = "production_ledger"
 
@@ -167,7 +168,7 @@ def validate_allocation_config(config):
     if not isinstance(config, dict):
         raise LedgerError("allocation config must be a dict")
     missing = sorted(_CONFIG_KEYS - set(config))
-    unknown = sorted(set(config) - _CONFIG_KEYS)
+    unknown = sorted(set(config) - _CONFIG_KEYS - _OPTIONAL_CONFIG_KEYS)
     if missing:
         raise LedgerError(
             "allocation config is missing ruled lines "
@@ -207,17 +208,47 @@ def validate_allocation_config(config):
             "smoke/unfiled/retry spend always counts against the cap")
     for line in _OPENING_LINES:
         entry = config[line]
-        if not isinstance(entry, dict) or set(entry) != {"tokens", "allocation", "basis"}:
+        if not isinstance(entry, dict) or set(entry) not in (
+                {"tokens", "allocation", "basis"},
+                {"tokens", "allocation", "basis", "measurement"}):
             raise LedgerError(
-                f"{line} must be exactly {{tokens, allocation, basis}}; "
-                "an unrecorded total is said and ruled on, never estimated")
+                f"{line} must be exactly {{tokens, allocation, basis}} "
+                "plus optional measurement; an unrecorded total is said "
+                "and ruled on, never estimated")
         _tokens(entry["tokens"], f"{line}.tokens")
         _name(entry["basis"], f"{line}.basis")
+        if "measurement" in entry and not (
+                line == "overhead" and entry["measurement"] == "UNMEASURED"
+                and entry["tokens"] == 0):
+            raise LedgerError(
+                "measurement is only overhead UNMEASURED with zero recorded "
+                "tokens; it is never a zero actual or an estimate")
         allowed = allocations | ({OUTSIDE_PROGRAM} if line == "seed" else set())
         if entry["allocation"] not in allowed:
             raise LedgerError(
                 f"{line}.allocation {entry['allocation']!r} is not one of "
                 f"{sorted(allowed)}")
+    charges = config.get("opening_charges", [])
+    if not isinstance(charges, list):
+        raise LedgerError("opening_charges must be a list")
+    seen = set()
+    for charge in charges:
+        if not isinstance(charge, dict) or set(charge) != {
+                "id", "kind", "tokens", "allocation", "wave", "basis", "censored"}:
+            raise LedgerError("each opening charge must name id, kind, tokens, "
+                              "allocation, wave, basis, and censored")
+        _name(charge["id"], "opening charge id"); _name(charge["kind"], "opening charge kind")
+        _name(charge["basis"], "opening charge basis")
+        _tokens(charge["tokens"], "opening charge tokens", positive=True)
+        if charge["id"] in seen or charge["allocation"] not in allocations \
+                or type(charge["censored"]) is not bool:
+            raise LedgerError("opening charges need unique ids, a cap allocation, "
+                              "and boolean censored")
+        seen.add(charge["id"])
+        if charge["wave"] is not None and (
+                charge["wave"] not in wave_caps
+                or wave_tranche[charge["wave"]] != charge["allocation"]):
+            raise LedgerError("opening charge wave must exist and match its tranche")
     return config
 
 
@@ -270,11 +301,10 @@ def decision_23_allocation(*, overhead_actual_tokens=None, overhead_basis=None,
     -- its shape was inconsistent on the record (12,100,000 vs
     12,000,000) and P1/P2 have no harness identity -- so a P freeze
     fails closed on the unnamed wave. Prior spend (L-0 filed
-    1,250,000 censored, unfiled 30,250, smoke ~192,154 with an
-    approximate ~97,000 inside it) is not an opening line here: it
-    belongs in the persistent ledger as recorded charges, and the
-    approximate smoke figure cannot be seeded as an exact charge
-    without a ruling on its exact value.
+    1,250,000 censored, unfiled 30,250, exact smoke 285,819
+    (97,122+93,543+95,154), diagnostic 148) is seeded by
+    :func:`decision_26_allocation`, not this historical Decision 23
+    constructor.
     """
     if overhead_actual_tokens is None or overhead_basis is None:
         raise LedgerError(
@@ -311,6 +341,48 @@ def decision_23_allocation(*, overhead_actual_tokens=None, overhead_basis=None,
                   "basis": _name(probe_basis, "probe_basis")},
     })
 
+DECISION_26_RULING_ID = ("Owner Decision 26, 2026-12-12 15:29 ET: upper "
+                         "bounds charged, overhead U UNMEASURED; hard cap "
+                         "governs recorded spend with disclosure")
+
+
+def decision_26_allocation():
+    """Decision 23 allocation with Decision 26 opening charges.
+
+    Probe 193,956 is the ruled upper-bound policy charge, not an
+    exact actual. Overhead carries zero *recorded* tokens and
+    measurement UNMEASURED; cap compliance therefore speaks only to
+    recorded spend. Smoke, unfiled, and diagnostic extras are exact
+    and program-only, so Tranche 2 scored headroom is untouched.
+    """
+    charge = lambda id, kind, tokens, allocation, wave, basis, censored=False: {
+        "id": id, "kind": kind, "tokens": tokens, "allocation": allocation,
+        "wave": wave, "basis": basis, "censored": censored}
+    return validate_allocation_config({
+        "ruling_id": DECISION_26_RULING_ID,
+        "program_cap": PROGRAM_CAP_TOKENS, "tranche_caps": dict(TRANCHE_CAPS),
+        "wave_caps": {"L-0": 1_870_000, "L-A": 10_000_000, "L-B": 12_000_000},
+        "wave_tranche": {"L-0": "tranche1", "L-A": "tranche2", "L-B": "tranche2"},
+        "extras_allocation": PROGRAM_ONLY,
+        "seed": {"tokens": SEED_TOKENS, "allocation": "tranche1",
+                 "basis": "DEL-PROG-90DAY-001, estimated:true, never back-filled; Decision 23"},
+        "overhead": {"tokens": 0, "allocation": PROGRAM_ONLY,
+                     "measurement": "UNMEASURED",
+                     "basis": "Decision 26: post-registration overhead U unmetered and unbounded; zero recorded tokens is not a zero actual"},
+        "probe": {"tokens": 193_956, "allocation": PROGRAM_ONLY,
+                  "basis": "Decision 26 upper-bound policy charge: recorded 171,240 + 36 unrecorded calls x 631; not an exact actual"},
+        "opening_charges": [
+            charge("opening:L-0-filed", "attempt", 1_250_000, "tranche1", "L-0",
+                   "Wave L-0 5 filed ceiling-censored attempts", True),
+            charge("opening:L-0-smoke", "smoke", 285_819, PROGRAM_ONLY, None,
+                   "Exact real-smoke attempts 97,122+93,543+95,154 (gate C)"),
+            charge("opening:L-0-unfiled", "unfiled", 30_250, PROGRAM_ONLY, None,
+                   "Exact Wave L-0 unfiled spend (gate C)"),
+            charge("opening:L-0-diagnostic", "diagnostic", 148, PROGRAM_ONLY, None,
+                   "Exact usage-shape diagnostic, 74+74 (gate C)"),
+        ],
+    })
+
 class ProductionLedger:
     """Reservations and charges against wave, tranche, and program caps.
 
@@ -339,7 +411,13 @@ class ProductionLedger:
             self._entries[f"opening:{line}"] = self._entry(
                 f"opening:{line}", line, entry["tokens"],
                 allocation=entry["allocation"], status="charged",
-                basis=entry["basis"])
+                basis=entry["basis"],
+                **({"measurement": entry["measurement"]} if "measurement" in entry else {}))
+        for charge in self.config.get("opening_charges", []):
+            self._entries[charge["id"]] = self._entry(
+                charge["id"], charge["kind"], charge["tokens"], wave=charge["wave"],
+                allocation=charge["allocation"], status="charged",
+                basis=charge["basis"], censored=charge["censored"])
         if self._store is not None:
             events = self._store.events(_STREAM)
             if not events:
@@ -426,6 +504,13 @@ class ProductionLedger:
         return None
 
     # -- the guard ----------------------------------------------------------
+
+    def recorded_spend_disclosure(self):
+        """Cap scope disclosure that must travel with ledger totals."""
+        unmeasured = self.config["overhead"].get("measurement") == "UNMEASURED"
+        return {"program_cap_scope": "recorded spend" if unmeasured else "program spend",
+                "overhead_measurement": "UNMEASURED" if unmeasured else "recorded",
+                "establishes_total_including_overhead": not unmeasured}
 
     def ensure_plan_fits(self, wave, attempt_count, ceiling_tokens,
                          extras_reserve_tokens=0):
@@ -944,7 +1029,8 @@ __all__ = [
     "HardStop", "LedgerError", "PROBE_SUBCAP_TOKENS", "SEED_TOKENS",
     "OUTSIDE_PROGRAM", "PRESERVED_ITEMS", "PROGRAM_CAP_TOKENS",
     "PROGRAM_ONLY", "ProductionLedger", "SOURCE_SUFFIXES", "TRANCHE_CAPS",
-    "build_blinded_bundle", "capture_audit", "decision_23_allocation",
+    "DECISION_26_RULING_ID", "build_blinded_bundle", "capture_audit",
+    "decision_23_allocation", "decision_26_allocation",
     "delete_bundle",
     "independent_denominator", "normalize_diff", "preserve_attempt",
     "validate_allocation_config", "verify_preserved",
