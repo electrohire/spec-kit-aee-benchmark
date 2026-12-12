@@ -48,6 +48,9 @@ SWEBENCH_URL = "https://github.com/SWE-bench/SWE-bench"
 TASKS_URL = "https://github.com/SWE-bench/swe-bench-tasks"
 TASKS_DATASET = "SWE-bench/SWE-bench_Verified"  # scripts/select_upstream.py
 MIN_FREE_BYTES = 30 * 1024 ** 3
+# L-0 venue record: uv is absent from the runner PATH; the durable
+# tools venv built for the frozen harness is the venue route.
+DURABLE_UV = Path("/var/lib/runner/wave-l0-tools/uv-venv/bin/uv")
 # preflight, dataset, upstreams, grader env, reconcile,
 # 4 x (pull, audit, smoke), record
 TOTAL_STEPS = 5 + 3 * len(WAVE_LA_SWE_CLUSTERS) + 1
@@ -74,6 +77,24 @@ def checked(argv, **kw) -> str:
                            f"{(result.stderr or result.stdout)[-600:]}")
     return result.stdout
 
+
+def resolve_uv(env=None, durable=DURABLE_UV, which=shutil.which):
+    env = os.environ if env is None else env
+    candidates = [env.get("SWE_UV"), str(durable), which("uv", path=env.get("PATH"))]
+    for c in candidates:
+        if c and Path(c).is_file() and os.access(c, os.X_OK):
+            return Path(c)
+    raise RuntimeError("UV_NOT_FOUND: checked SWE_UV=%r durable=%s PATH=%r" % (env.get("SWE_UV"), durable, env.get("PATH")))
+
+def tool_census(uv):
+    tools={}
+    for name,path,argv in (("uv",uv,["--version"]),("git",shutil.which("git"),["--version"]),("docker",shutil.which("docker"),["--version"]),("python3",shutil.which("python3"),["--version"])):
+        if not path: raise RuntimeError(f"TOOL_NOT_FOUND {name}: PATH={os.environ.get('PATH')!r}")
+        r=run([path,*argv],timeout=60)
+        tools[name]={"path":str(path),"version":(r.stdout or r.stderr).strip(),"exit":r.returncode}
+        if name=="uv": tools[name]["sha256"]=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        if r.returncode: raise RuntimeError(f"TOOL_FAILED {name}: {tools[name]}")
+    return {"path_env":os.environ.get("PATH"),"tools":tools}
 
 # ------------------------------------------------------------- pure bits
 
@@ -279,6 +300,9 @@ def main() -> int:
         result["harness_head"] = checked(
             ["git", "-C", ROOT, "rev-parse", "HEAD"]).strip()
         result["harness_python"] = sys.version.split()[0]
+        uv = resolve_uv()
+        result["tool_census"] = tool_census(uv)
+        print(f"SWE_VENUE_TOOL_CENSUS {json.dumps(result['tool_census'], sort_keys=True)}", flush=True)
 
         progress(f"fetching {SWE_DATASET} at {SWE_VERIFIED_REVISION[:12]}")
         hf_records, result["dataset_files"] = fetch_dataset(root)
@@ -298,13 +322,13 @@ def main() -> int:
 
         progress("building the upstream grader environment (pinned checkout)")
         venv = root / "grader-venv"
-        checked(["uv", "venv", venv, "--python", "3.12"], timeout=600)
-        checked(["uv", "pip", "install", "--python", venv / "bin/python",
+        checked([uv, "venv", venv, "--python", "3.12"], timeout=600)
+        checked([uv, "pip", "install", "--python", venv / "bin/python",
                  "-e", harness_repo], timeout=1800)
         result["grader_python"] = checked(
             [venv / "bin/python", "--version"]).strip()
         result["grader_packages"] = sorted(checked(
-            ["uv", "pip", "list", "--python", venv / "bin/python",
+            [uv, "pip", "list", "--python", venv / "bin/python",
              "--format=freeze"], timeout=120).splitlines())
         checked([venv / "bin/swebench", "dataset", "check", task_repo],
                 timeout=900)

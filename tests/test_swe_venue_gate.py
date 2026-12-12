@@ -95,3 +95,10 @@ def test_probe_and_driver_are_cpu_only_and_zero_model():
     source = (Path(__file__).parents[1] / "tools/swe_venue_gate.py").read_text()
     assert "--gpus" not in source and '"model_calls": 0' in source
     assert "--network=none" in source and "oracle_smoke_swe" in source
+
+
+def test_resolve_uv_prefers_explicit_then_durable_and_fails_loudly(tmp_path):
+    durable=tmp_path/"uv"; durable.write_text("x"); durable.chmod(0o755)
+    assert gate.resolve_uv({"PATH":"/nope"}, durable=durable, which=lambda *a,**k: None)==durable
+    with pytest.raises(RuntimeError, match="UV_NOT_FOUND.*PATH"):
+        gate.resolve_uv({"PATH":"/nope"}, durable=tmp_path/"missing", which=lambda *a,**k: None)
