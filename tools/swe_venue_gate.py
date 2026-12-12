@@ -8,17 +8,27 @@ the four Wave L-A instances against the pinned swe-bench-tasks record
 here), pulls those images, pins them by registry digest, probes each
 image in a network-none container, builds the upstream grader
 environment from the pinned SWE-bench checkout, and runs one
-empty-prediction oracle smoke per instance through
-``production_isolation.oracle_smoke_swe``.
+pruned solver image per instance (owner Decision 34, 2026-12-12),
+audits that image, and runs a non-empty innocuous-patch oracle smoke
+through the upstream grader (the empty prediction in
+``production_isolation.oracle_smoke_swe`` is skipped upstream and
+binds no resolved field, rerun2 run 49030918892).
 
 Dataset text stays on the venue: the hydrated solver-visible tasks are
 written under the gate root, hidden fields are stripped by
 ``rehydrate_swe_tasks`` (allowlist), and the result record printed to
 the job log carries hashes, digests, and verdicts only -- never a
-problem statement, patch, or hidden test name. Upstream images are
-reused as published, never rebuilt or pruned here; an image that still
-carries refs, remotes, reflogs, or non-ancestor commits fails the
-audit and is reported, not repaired. It lives in tools/, outside
+problem statement, patch, or hidden test name. The upstream eval
+images carry a later HEAD, refs, and reflogs (rerun2), so each solver
+image is built from the digest-pinned upstream image with a fresh git
+object store fetched from the exact base commit only, then flattened
+to a single layer so no upstream layer still carries the future
+history; environment and dependencies are the upstream image's, and
+its config (env, cmd, entrypoint, workdir, user, labels) is restored
+from inspect. Digests are minted by a loopback-only registry (fleet
+gate precedent, PR #112); nothing is published externally. Hidden
+tests stay grader-side: grading uses the original upstream eval
+image and task record, never the solver image. It lives in tools/, outside
 the frozen paths, so adding a venue gate never rewrites an L-0 freeze.
 """
 from __future__ import annotations
@@ -30,10 +40,13 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,19 +54,20 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from benchmark_runner.production_isolation import (  # noqa: E402
     SWE_DATASET, SWE_GRADING_PINS, SWE_VERIFIED_REVISION,
-    WAVE_LA_SWE_CLUSTERS, oracle_smoke_swe, rehydrate_swe_tasks,
+    WAVE_LA_SWE_CLUSTERS, rehydrate_swe_tasks,
     validate_swe_image_audit)
 
 SWEBENCH_URL = "https://github.com/SWE-bench/SWE-bench"
 TASKS_URL = "https://github.com/SWE-bench/swe-bench-tasks"
 TASKS_DATASET = "SWE-bench/SWE-bench_Verified"  # scripts/select_upstream.py
-MIN_FREE_BYTES = 30 * 1024 ** 3
+# Upstream + flattened solver + loopback registry copy per instance.
+MIN_FREE_BYTES = 120 * 1024 ** 3
 # L-0 venue record: uv is absent from the runner PATH; the durable
 # tools venv built for the frozen harness is the venue route.
 DURABLE_UV = Path("/var/lib/runner/wave-l0-tools/uv-venv/bin/uv")
 # preflight, dataset, upstreams, grader env, reconcile,
-# 4 x (pull, audit, smoke), record
-TOTAL_STEPS = 5 + 3 * len(WAVE_LA_SWE_CLUSTERS) + 1
+# 4 x pull, 4 x build, registry, 4 x audit, 4 x smoke, record
+TOTAL_STEPS = 7 + 4 * len(WAVE_LA_SWE_CLUSTERS)
 _step = 0
 
 
@@ -76,6 +90,40 @@ def checked(argv, **kw) -> str:
         raise RuntimeError(f"{argv[:3]}... exited {result.returncode}: "
                            f"{(result.stderr or result.stdout)[-600:]}")
     return result.stdout
+
+
+def heartbeat(label, fn):
+    """Run fn(), printing a timestamped line every 60s while it runs."""
+    box = {}
+    def work():
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            box["error"] = exc
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    waited = 0
+    while thread.is_alive():
+        thread.join(60)
+        waited += 60
+        if thread.is_alive():
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            print(f"[{stamp}] swe-venue-gate step {_step}/{TOTAL_STEPS} "
+                  f"still running ({waited}s): {label}", flush=True)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def free_port(candidates=(5511, 5512, 5513, 5514)):
+    for port in candidates:
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise RuntimeError(f"no free loopback registry port in {candidates}")
 
 
 def resolve_uv(env=None, durable=DURABLE_UV, which=shutil.which):
@@ -151,30 +199,44 @@ def reconcile(hf_records, task_records, expectations=WAVE_LA_SWE_CLUSTERS):
 
 # In-image probe, run with --network=none and no mounts. Mirrors
 # audit_git_copy's object-store check: every commit object in the store
-# against the base ancestry, not just reachable refs. Lists are capped
-# in the record; counts are exact, so a cap can never turn a failure
-# into a pass (a non-empty capped list still fails the validator).
-PROBE_SH = r"""
-cd /testbed || exit 3
+# against the BASE ancestry (not HEAD, so a wrong HEAD can never make
+# future objects look ancestral), not just reachable refs. Lists are
+# capped in the record; counts are exact, so a cap can never turn a
+# failure into a pass (a non-empty capped list still fails the validator).
+def probe_sh(base: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise ValueError("base must be a full commit hash")
+    return r"""
+cd "${SWE_TESTBED:-/testbed}" || exit 3
 echo '@@HEAD'; git rev-parse HEAD
+echo '@@SYMBOLIC'; git symbolic-ref -q HEAD || true
 echo '@@STATUS'; git status --porcelain=v1 --untracked-files=all
 echo '@@REFS'; git for-each-ref --format='%(refname) %(objectname)'
 echo '@@REMOTES'; git remote
 echo '@@REFLOGS'; find .git/logs -type f 2>/dev/null
+echo '@@LEFTOVERS'
+for n in FETCH_HEAD ORIG_HEAD MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD \
+  BISECT_LOG rebase-merge rebase-apply sequencer shallow modules \
+  objects/info/alternates objects/info/commit-graph \
+  objects/info/commit-graphs; do
+  [ -e ".git/$n" ] && echo "$n"; done
+echo '@@CONFIG'; git config --local --list
 echo '@@NONANCESTOR'
-git rev-list HEAD | sort > /tmp/.ancestors
+git rev-list BASE_PLACEHOLDER | sort > /tmp/.ancestors
 git cat-file --batch-all-objects --batch-check='%(objectname) %(objecttype)' \
-  | awk '$2=="commit"{print $1}' | sort > /tmp/.commits
+  > /tmp/.objects
+awk '$2=="commit"{print $1}' /tmp/.objects | sort > /tmp/.commits
 comm -13 /tmp/.ancestors /tmp/.commits
 echo '@@COUNTS'
 echo "commit_objects $(wc -l < /tmp/.commits)"
 echo "ancestor_commits $(wc -l < /tmp/.ancestors)"
+echo "tag_objects $(awk '$2=="tag"' /tmp/.objects | wc -l)"
 echo '@@ARTIFACTS'
-find /tmp /root /testbed -maxdepth 3 \( -name '*test_patch*' -o \
+find /tmp /root "${SWE_TESTBED:-/testbed}" -maxdepth 3 \( -name '*test_patch*' -o \
   -name '*gold*patch*' -o -name 'FAIL_TO_PASS*' -o -name 'PASS_TO_PASS*' \
   -o -name '*eval_script*' \) 2>/dev/null | grep -v '^/tmp/\.' || true
 echo '@@END'
-"""
+""".replace("BASE_PLACEHOLDER", base)
 
 
 def parse_probe(text: str, image: str, cap: int = 20) -> dict:
@@ -186,8 +248,9 @@ def parse_probe(text: str, image: str, cap: int = 20) -> dict:
             sections[current] = []
         elif current:
             sections[current].append(line)
-    missing = {"HEAD", "STATUS", "REFS", "REMOTES", "REFLOGS",
-               "NONANCESTOR", "COUNTS", "ARTIFACTS", "END"} - set(sections)
+    missing = {"HEAD", "SYMBOLIC", "STATUS", "REFS", "REMOTES", "REFLOGS",
+               "LEFTOVERS", "CONFIG", "NONANCESTOR", "COUNTS",
+               "ARTIFACTS", "END"} - set(sections)
     if missing:
         raise ValueError(f"in-image probe incomplete, missing {sorted(missing)}")
     lines = lambda name: [l for l in sections[name] if l.strip()]  # noqa: E731
@@ -196,15 +259,19 @@ def parse_probe(text: str, image: str, cap: int = 20) -> dict:
     probe = {
         "image": image,
         "head": (lines("HEAD") or [None])[0],
+        "symbolic_head": (lines("SYMBOLIC") or [None])[0],
         "status_porcelain": "\n".join(sections["STATUS"]).strip("\n"),
         "refs": lines("REFS")[:cap], "refs_count": len(lines("REFS")),
         "remotes": lines("REMOTES"),
         "reflogs": lines("REFLOGS")[:cap],
         "reflogs_count": len(lines("REFLOGS")),
+        "leftovers": lines("LEFTOVERS"),
+        "config": lines("CONFIG"),
         "non_ancestor_commits": lines("NONANCESTOR")[:cap],
         "non_ancestor_count": len(lines("NONANCESTOR")),
         "commit_objects": int(counts.get("commit_objects", 0)),
         "ancestor_commits": int(counts.get("ancestor_commits", 0)),
+        "tag_objects": int(counts.get("tag_objects", 0)),
         "grader_artifacts": artifacts,
         # Named-artifact probe plus a clean base checkout: the hidden
         # patch is neither present under its grader names nor applied.
@@ -216,6 +283,217 @@ def parse_probe(text: str, image: str, cap: int = 20) -> dict:
     if probe["status_porcelain"].strip():
         probe["hidden_tests_present"] = True  # dirty tree: not proven absent
     return probe
+
+
+def pruned_probe_failures(probe: dict) -> list[str]:
+    """Fail-closed extras beyond validate_swe_image_audit: detached
+    HEAD, no tag objects or git leftovers, no remote/branch/submodule
+    config, exact counts empty, and the object store is exactly the
+    base ancestry (absent base or empty store can never pass)."""
+    failures = []
+    if probe.get("symbolic_head") is not None:
+        failures.append(f"HEAD is on a branch: {probe['symbolic_head']!r}")
+    if probe.get("tag_objects") != 0:
+        failures.append(f"annotated-tag objects present: {probe.get('tag_objects')}")
+    if probe.get("leftovers") != []:
+        failures.append(f"git leftover state present: {probe.get('leftovers')}")
+    forbidden = [c for c in probe.get("config") or []
+                 if c.split("=", 1)[0].startswith(
+                     ("remote.", "branch.", "submodule."))]
+    if forbidden or not probe.get("config"):
+        failures.append(f"git config not proven clean: {forbidden or 'absent'}")
+    for field in ("refs_count", "reflogs_count", "non_ancestor_count"):
+        if probe.get(field) != 0:
+            failures.append(f"{field} is {probe.get(field)}, not 0")
+    if not probe.get("ancestor_commits") or \
+            probe.get("commit_objects") != probe.get("ancestor_commits"):
+        failures.append(
+            f"object store is not exactly the base ancestry: "
+            f"{probe.get('commit_objects')} commit objects vs "
+            f"{probe.get('ancestor_commits')} base ancestors")
+    return failures
+
+
+def prune_script(base: str, repo: str) -> str:
+    """Shell run inside the upstream image: exact base, fresh store.
+
+    The old object store is moved aside and a new repository fetches
+    one temporary ref naming the base, so only base-reachable objects
+    transfer -- no refs, tags, reflogs, remotes, or future objects can
+    survive a repack that kept a cruft pack. Bytecode and test caches
+    built from the later upstream HEAD are purged; the rest of the
+    image (conda env, dependencies, ignored install metadata the
+    editable install needs) is untouched. If the base object is not
+    in the upstream image at all it is fetched by exact SHA from the
+    task's own GitHub repo at build time, and the source is recorded.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise ValueError("base must be a full commit hash")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError(f"repo is not owner/name: {repo!r}")
+    return f"""#!/bin/sh
+set -eu
+BASE={base}
+cd "${{SWE_TESTBED:-/testbed}}"
+test -d .git
+if [ -n "$(git status --porcelain=v1 --untracked-files=all)" ]; then
+  echo "SWE_PRUNE_REFUSED dirty upstream checkout" >&2; exit 4
+fi
+if git cat-file -e "$BASE^{{commit}}" 2>/dev/null; then
+  SOURCE=upstream-image
+else
+  git fetch -q --no-tags https://github.com/{repo}.git "$BASE"
+  SOURCE=github-exact-sha
+fi
+git checkout -q --detach "$BASE"
+find . -type d \\( -name __pycache__ -o -name .pytest_cache \\
+  -o -name .mypy_cache -o -name .hypothesis -o -name htmlcov \\) \\
+  -prune -exec rm -rf {{}} + 2>/dev/null || true
+find . -type f \\( -name '*.pyc' -o -name '*.pyo' -o -name .coverage \\) \\
+  -delete 2>/dev/null || true
+git update-ref refs/prune/base "$BASE"
+OLD_DIR=$(mktemp -d)
+mv .git "$OLD_DIR/old.git"
+git init -q
+git config core.logAllRefUpdates false
+git config gc.auto 0
+git fetch -q --no-tags "$OLD_DIR/old.git" refs/prune/base
+git update-ref --no-deref HEAD "$BASE"
+rm -f .git/FETCH_HEAD
+rm -rf .git/logs "$OLD_DIR"
+git read-tree HEAD
+test "$(git rev-parse HEAD)" = "$BASE"
+if [ -n "$(git status --porcelain=v1 --untracked-files=all)" ]; then
+  echo "SWE_PRUNE_REFUSED tree not clean at base" >&2
+  git status --porcelain=v1 --untracked-files=all >&2; exit 5
+fi
+echo "SWE_PRUNE_BASE_SOURCE=$SOURCE"
+"""
+
+
+def _quote(value: str) -> str:
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') \
+        .replace("$", "\\$").replace("\n", "\\n") + '"'
+
+
+def solver_dockerfile(upstream: str, config: dict) -> str:
+    """Prune in a stage, flatten to one layer, restore upstream config.
+
+    Flattening is load-bearing: a plain RUN prune on top of the
+    upstream image leaves the future history in the lower layers of
+    the solver image itself, however clean the container filesystem
+    looks. COPY of the pruned filesystem into scratch carries only
+    what survived the prune."""
+    if not re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", upstream):
+        raise ValueError("upstream image must be digest-pinned")
+    lines = [f"FROM {upstream} AS pruned",
+             "COPY prune.sh /tmp/.swe-prune.sh",
+             "RUN /bin/sh /tmp/.swe-prune.sh && rm -f /tmp/.swe-prune.sh",
+             "FROM scratch", "COPY --from=pruned / /"]
+    for entry in config.get("Env") or []:
+        key, _, value = entry.partition("=")
+        lines.append(f"ENV {_quote(key)}={_quote(value)}")
+    for key, value in sorted((config.get("Labels") or {}).items()):
+        lines.append(f"LABEL {_quote(key)}={_quote(value)}")
+    for port in sorted(config.get("ExposedPorts") or {}):
+        if re.fullmatch(r"[0-9]+/(tcp|udp|sctp)", port):
+            lines.append(f"EXPOSE {port}")
+    if config.get("Volumes"):
+        lines.append("VOLUME " + json.dumps(sorted(config["Volumes"])))
+    if config.get("WorkingDir"):
+        lines.append(f"WORKDIR {config['WorkingDir']}")
+    if config.get("User"):
+        lines.append(f"USER {config['User']}")
+    if config.get("StopSignal"):
+        lines.append(f"STOPSIGNAL {config['StopSignal']}")
+    for name in ("Entrypoint", "Cmd"):
+        if isinstance(config.get(name), list) and config[name]:
+            lines.append(f"{name.upper()} {json.dumps(config[name])}")
+    return "\n".join(lines) + "\n"
+
+
+SMOKE_MARKER = "# benchmark-oracle-smoke: no functional change"
+_EXCLUDED_PARTS = {"test", "tests", "testing", "doc", "docs", "examples",
+                   "benchmarks", "asv_bench", "ci", ".github"}
+
+
+def choose_innocuous_path(paths) -> str:
+    """First sorted non-test Python file at the base, or refuse.
+
+    Derived venue-side from the pruned image's own ls-files; no hidden
+    material names or influences the choice."""
+    for path in sorted(p.strip() for p in paths if p.strip()):
+        parts = Path(path).parts
+        if not path.endswith(".py") or Path(path).name in (
+                "conftest.py", "setup.py") or any(
+                part.lower() in _EXCLUDED_PARTS
+                or part.lower().startswith(("test_", "test-"))
+                for part in parts):
+            continue
+        return path
+    raise ValueError("no non-test Python file at the base for the smoke")
+
+
+def innocuous_patch_sh() -> str:
+    return ('cd "${SWE_TESTBED:-/testbed}" && '
+            f"printf '\\n{SMOKE_MARKER}\\n' >> \"$SMOKE_PATH\" && "
+            'git diff --binary -- "$SMOKE_PATH"')
+
+
+def oracle_smoke_innocuous(task, working_dir, task_repo, patch, path,
+                           *, runner, timeout=1800) -> dict:
+    """Non-empty comment-only patch through the upstream hidden grader.
+
+    Mirrors oracle_smoke_swe's command and binding exactly, except the
+    prediction is non-empty (upstream skips an empty patch and binds
+    no resolved field). Grading uses the original eval image from the
+    task record; grader output is never recorded (it can name hidden
+    tests), only exit, report paths, and the bound resolved field.
+    resolved=true on a comment would mean a broken oracle: a failure.
+    """
+    instance = task["instance_id"]
+    if SMOKE_MARKER not in patch or not patch.startswith("diff --git "):
+        raise ValueError("smoke patch is not the derived comment patch")
+    working = Path(working_dir)
+    if working.exists() and any(working.iterdir()):
+        raise ValueError(f"SWE smoke directory {working} is not fresh")
+    working.mkdir(parents=True, exist_ok=True)
+    run_id = "smoke-" + uuid.uuid4().hex
+    prediction = working / "predictions.jsonl"
+    prediction.write_text(json.dumps(
+        {"instance_id": instance, "model_name_or_path": "benchmark-agent",
+         "model_patch": patch}, sort_keys=True) + "\n", encoding="utf-8")
+    command = ["swebench", "eval", "verified", "-p", str(prediction.resolve()),
+               "--run-id", run_id, "--task-repo", str(Path(task_repo).resolve()),
+               "-i", instance, "-j", "1"]
+    result = runner(command, cwd=str(working), timeout=timeout)
+    values, reports = set(), []
+    for report in sorted(working.rglob("report.json")):
+        data = json.loads(report.read_text())
+        reports.append(str(report))
+        value = data.get(instance, {}).get("resolved")
+        if type(value) is bool:
+            values.add(value)
+    failures = []
+    if result.returncode != 0:
+        failures.append(f"grader did not exit 0 ({result.returncode})")
+    if not reports:
+        failures.append("grader produced no report for a non-empty patch")
+    if len(values) > 1:
+        failures.append("conflicting grader reports for the instance")
+    resolved = values.pop() if len(values) == 1 else None
+    if resolved is None and not failures:
+        failures.append("no bound resolved field in the grader report")
+    if resolved is True:
+        failures.append("comment-only patch resolved: the hidden oracle "
+                        "is broken or the base already passes")
+    return {"kind": "swe_oracle_smoke_innocuous", "instance_id": instance,
+            "cluster_id": task.get("cluster_id"), "run_id": run_id,
+            "command": command, "grader_exit_code": result.returncode,
+            "resolved": resolved, "reports": reports,
+            "patch": "comment-only", "patch_path": path,
+            "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
+            "model_calls": 0, "ok": not failures, "failures": failures}
 
 
 def public_task(task: dict) -> dict:
@@ -337,21 +615,125 @@ def main() -> int:
         rows, tags = reconcile(hf_records, task_records)
         result["instances"] = rows
 
-        pinned, audits, smokes = {}, {}, {}
+        pinned, audits, smokes, configs = {}, {}, {}, {}
         for row in rows:
             instance, tag = row["instance_id"], tags[row["instance_id"]]
             progress(f"pulling upstream image for {instance}")
-            checked(["docker", "pull", tag], timeout=1800)
+            heartbeat(f"pull {instance}", lambda t=tag: checked(
+                ["docker", "pull", t], timeout=1800))
             inspect = json.loads(checked(
                 ["docker", "image", "inspect", tag], timeout=120))[0]
             pinned[instance] = pin_by_digest(tag, inspect.get("RepoDigests") or [])
-            row["image"] = pinned[instance]
-            row["image_id"] = inspect.get("Id")
-            row["image_bytes"] = inspect.get("Size")
+            configs[instance] = inspect.get("Config") or {}
+            row["upstream_image"] = pinned[instance]
+            row["upstream_image_id"] = inspect.get("Id")
+            row["upstream_image_bytes"] = inspect.get("Size")
+            row["upstream_layers"] = len(
+                (inspect.get("RootFS") or {}).get("Layers") or [])
+
+        port = free_port()
+        solver_tags = {}
+        for row in rows:
+            instance, base = row["instance_id"], row["base_commit"]
+            progress(f"building pruned flattened solver image for {instance}")
+            context = root / "contexts" / instance
+            context.mkdir(parents=True)
+            script = prune_script(base, row["repo"])
+            dockerfile = solver_dockerfile(pinned[instance], configs[instance])
+            (context / "prune.sh").write_text(script, encoding="utf-8")
+            (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+            row["prune_script_sha256"] = hashlib.sha256(
+                script.encode()).hexdigest()
+            row["dockerfile_sha256"] = hashlib.sha256(
+                dockerfile.encode()).hexdigest()
+            repo_name = f"127.0.0.1:{port}/wave-la-swe-{instance.lower()}"
+            solver_tags[instance] = f"{repo_name}:pruned-{base[:12]}"
+            built = heartbeat(f"docker build {instance}", lambda r=row: run(
+                ["docker", "build", "--no-cache", "--progress=plain",
+                 "-t", solver_tags[r["instance_id"]],
+                 str(root / "contexts" / r["instance_id"])], timeout=3600))
+            output = built.stdout + built.stderr
+            if built.returncode:
+                raise RuntimeError(f"docker build {instance} exited "
+                                   f"{built.returncode}: {output[-1200:]}")
+            found = re.findall(r"SWE_PRUNE_BASE_SOURCE=(\S+)", output)
+            row["prune_base_source"] = found[-1] if found else None
+            if not found:
+                raise RuntimeError(f"{instance} build did not record the "
+                                   "prune base source")
+            inspect = json.loads(checked(
+                ["docker", "image", "inspect", solver_tags[instance]],
+                timeout=120))[0]
+            row["solver_tag"] = solver_tags[instance]
+            row["solver_image_id"] = inspect.get("Id")
+            row["solver_image_bytes"] = inspect.get("Size")
+            row["solver_layers"] = len(
+                (inspect.get("RootFS") or {}).get("Layers") or [])
+            config = inspect.get("Config") or {}
+            as_dict = lambda env: dict(  # noqa: E731
+                e.split("=", 1) if "=" in e else (e, "")
+                for e in env or [])
+            row["config_preserved"] = {
+                "env": as_dict(config.get("Env"))
+                == as_dict(configs[instance].get("Env")),
+                "cmd": config.get("Cmd") == configs[instance].get("Cmd"),
+                "entrypoint": config.get("Entrypoint")
+                == configs[instance].get("Entrypoint"),
+                "workdir": config.get("WorkingDir"),
+                "user": config.get("User")}
+            if row["solver_layers"] != 1 or not all(
+                    row["config_preserved"][k]
+                    for k in ("env", "cmd", "entrypoint")):
+                result["failures"].append(
+                    f"{instance} solver image not a config-preserving "
+                    f"single layer: layers={row['solver_layers']} "
+                    f"config={row['config_preserved']}")
+
+        progress("loopback registry: push solvers, mint digests, remove it")
+        registry_image = json.loads(
+            (ROOT / "tools/fleet_images/manifest.json").read_text(
+                encoding="utf-8"))["local_registry_image"]
+        registry = f"swe-registry-{uuid.uuid4().hex[:12]}"
+        registry_data = root / "registry-data"
+        registry_data.mkdir()
+        result["local_registry"] = {
+            "port": port, "data": str(registry_data),
+            "image": registry_image, "external_publication": False,
+            "container_removed": False}
+        checked(["docker", "run", "-d", "--name", registry,
+                 "-p", f"127.0.0.1:{port}:5000",
+                 "-v", f"{registry_data}:/var/lib/registry",
+                 registry_image], timeout=600)
+        try:
+            for _ in range(60):
+                try:
+                    urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/v2/", timeout=5)
+                    break
+                except OSError:
+                    time.sleep(2)
+            else:
+                raise RuntimeError("loopback registry never answered")
+            solvers = {}
+            for row in rows:
+                instance = row["instance_id"]
+                heartbeat(f"loopback push {instance}", lambda r=row: checked(
+                    ["docker", "push", solver_tags[r["instance_id"]]],
+                    timeout=3600))
+                inspect = json.loads(checked(
+                    ["docker", "image", "inspect", solver_tags[instance]],
+                    timeout=120))[0]
+                solvers[instance] = pin_by_digest(
+                    solver_tags[instance], inspect.get("RepoDigests") or [])
+                row["image"] = solvers[instance]
+        finally:
+            removed = run(["docker", "rm", "-f", registry], timeout=120)
+            result["local_registry"]["container_removed"] = \
+                removed.returncode == 0
 
         hydrated = rehydrate_swe_tasks(
             hf_records, revision=SWE_VERIFIED_REVISION,
-            expectations=WAVE_LA_SWE_CLUSTERS, images=pinned)
+            expectations=WAVE_LA_SWE_CLUSTERS, images=solvers)
         # Solver-visible text lives only here, on the venue.
         (root / "hydrated-tasks.json").write_text(
             json.dumps(hydrated, indent=2) + "\n", encoding="utf-8")
@@ -359,34 +741,51 @@ def main() -> int:
         result["tasks"] = [public_task(t) for t in hydrated["tasks"]]
         by_instance = {t["instance_id"]: t for t in hydrated["tasks"]}
 
+        def in_image(image, script, env=None):
+            argv = ["docker", "run", "--rm", "--network=none",
+                    "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                    "--pids-limit=256", "--memory=8g", "--cpus=4"]
+            for key, value in (env or {}).items():
+                argv += ["-e", f"{key}={value}"]
+            return checked([*argv, "--entrypoint=/bin/sh", image,
+                            "-c", script], timeout=900)
+
         for row in rows:
             instance = row["instance_id"]
             progress(f"in-image audit for {instance} (network-none)")
-            probe_text = checked(
-                ["docker", "run", "--rm", "--network=none", "--cap-drop=ALL",
-                 "--security-opt=no-new-privileges", "--pids-limit=256",
-                 "--memory=8g", "--cpus=4", "--entrypoint=/bin/sh",
-                 pinned[instance], "-c", PROBE_SH], timeout=900)
-            probe = parse_probe(probe_text, pinned[instance])
+            probe = parse_probe(
+                in_image(solvers[instance], probe_sh(row["base_commit"])),
+                solvers[instance])
             audit = validate_swe_image_audit(by_instance[instance], probe)
-            audits[instance] = {**probe, "audit": audit}
-            if not audit["ok"]:
+            extra = pruned_probe_failures(probe)
+            audits[instance] = {**probe, "audit": audit,
+                                "pruned_failures": extra,
+                                "ok": bool(audit["ok"] and not extra)}
+            if not audits[instance]["ok"]:
                 result["failures"].append(
-                    f"{instance} image audit: {audit['failures']}")
+                    f"{instance} image audit: {audit['failures'] + extra}")
         result["image_audits"] = audits
 
-        env = {**os.environ, "PATH": f"{venv}/bin:{os.environ.get('PATH', '')}"}
+        env_path = f"{venv}/bin:{os.environ.get('PATH', '')}"
         runner = lambda argv, cwd=None, env=None, timeout=1800: run(  # noqa: E731
-            argv, cwd=cwd, env={**(env or {}), "PATH": env_path} if env else
-            {**os.environ, "PATH": env_path}, timeout=timeout)
-        env_path = env["PATH"]
+            argv, cwd=cwd, env={**(env or os.environ), "PATH": env_path},
+            timeout=timeout)
         for row in rows:
             instance = row["instance_id"]
-            progress(f"empty-prediction oracle smoke for {instance}")
+            progress(f"comment-patch oracle smoke for {instance} "
+                     "(upstream grader, original eval image)")
             try:
-                smoke = oracle_smoke_swe(
-                    by_instance[instance], root / "smokes" / instance,
-                    task_repo, runner=runner, timeout=1800)
+                path = choose_innocuous_path(in_image(
+                    solvers[instance],
+                    "cd /testbed && git ls-files").splitlines())
+                patch = in_image(solvers[instance], innocuous_patch_sh(),
+                                 {"SMOKE_PATH": path})
+                smoke = heartbeat(f"oracle smoke {instance}", lambda r=row,
+                                  p=patch, f=path: oracle_smoke_innocuous(
+                                      by_instance[r["instance_id"]],
+                                      root / "smokes" / r["instance_id"],
+                                      task_repo, p, f, runner=runner,
+                                      timeout=1800))
             except Exception as exc:  # record every instance, then fail
                 smoke = {"instance_id": instance, "ok": False,
                          "failures": [f"{type(exc).__name__}: {exc}"]}
@@ -395,6 +794,12 @@ def main() -> int:
                 result["failures"].append(
                     f"{instance} oracle smoke: {smoke.get('failures')}")
         result["oracle_smokes"] = smokes
+        result["cleanup"] = {
+            "registry_container": "removed",
+            "registry_data": "retained under the gate root",
+            "audit_and_patch_containers": "ephemeral --rm, network-none",
+            "upstream_and_solver_images": "retained, digest-pinned above",
+            "roots": "retained as gate evidence", "volumes": "none named"}
         result["free_bytes_after"] = shutil.disk_usage(root).free
     except Exception as exc:
         result["failures"].append(f"{type(exc).__name__}: {exc}")
