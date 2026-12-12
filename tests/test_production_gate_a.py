@@ -18,7 +18,7 @@ import pytest
 
 from benchmark_runner import runner
 from benchmark_runner.isolation import (
-    DirectorySandbox, FleetContainerSandbox)
+    FLEET_CONTAINER_TREE, DirectorySandbox, FleetContainerSandbox)
 from benchmark_runner.preflight import PAIR_D_RECIPE
 from benchmark_runner.production_drivers import (
     DriverError, FingerprintHalt, collect_pair_d_fingerprint,
@@ -117,8 +117,19 @@ def test_fleet_container_is_cp_only_and_gate_admitted(tmp_path):
     assert not [a for a in run if a in ("-v", "--volume", "--mount")
                 or a.startswith(("--volume=", "--mount="))]
     copies = docker.of("cp")
-    assert copies[0][2] == str(copy) and copies[0][3].endswith(":/testbed")
+    assert copies[0][2] == str(copy)
+    assert copies[0][3].endswith(":" + FLEET_CONTAINER_TREE)
     assert copies[1][3].endswith(":/workflow")
+    # /testbed stays the logical name, as a symlink to the deeper
+    # generic tree: a suite's Path(__file__).resolve().parents[3]
+    # exists (L-05 collection) and names no host layout.
+    shells = [" ".join(c) for c in docker.of("exec")]
+    assert any(f"ln -s {FLEET_CONTAINER_TREE} /testbed" in s for s in shells)
+    suite = Path(FLEET_CONTAINER_TREE) / "tests/test_draft_claims.py"
+    assert suite.parents[3] == Path("/sandbox")
+    assert not any(part in FLEET_CONTAINER_TREE for part in
+                   ("electrohire", "workspace", "runner", "home", "var"))
+    assert sandbox.details["container_tree"] == FLEET_CONTAINER_TREE
     # No argv ever names the sibling, the copy root, or the harness.
     flat = " ".join(a for c in docker.calls for a in c)
     assert str(sibling) not in flat and "secret" not in flat
