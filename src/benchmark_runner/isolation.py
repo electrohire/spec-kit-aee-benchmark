@@ -113,12 +113,27 @@ class DockerSandbox:
         self._run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30)
 
 
+# The copy's real in-container home, deliberately deeper than
+# ``/testbed`` and deliberately generic.  Fleet suites compute
+# paths like ``Path(__file__).resolve().parents[3]`` at collection
+# time (L-05, spec-kit-aee tests/test_draft_claims.py): at a shallow
+# ``/testbed`` that index does not exist and the suite errors before
+# any test runs, while a host-shaped path would leak the host layout
+# into the attempt.  ``/testbed`` stays the name prompts and runner
+# commands use, as a symlink to this tree, so ``resolve()`` lands
+# here and ``parents[3]`` is ``/sandbox`` -- a directory holding
+# nothing but this attempt, so sibling-checkout probes find nothing
+# and skip cleanly.
+FLEET_CONTAINER_TREE = "/sandbox/attempt/testbed"
+
+
 class FleetContainerSandbox(DockerSandbox):
     """Production fleet sandbox: one audited copy, ``docker cp`` only.
 
     The per-arm copy is copied into a fresh digest-pinned,
     network-none, cap-drop-ALL, no-new-privileges container at
-    ``/testbed``; nothing is bind-mounted, so sibling copies, the
+    ``FLEET_CONTAINER_TREE``, with ``/testbed`` a symlink to it;
+    nothing is bind-mounted, so sibling copies, the
     source clones, the harness, and the records are not present in
     the container's filesystem at all (not merely unmentioned in a
     prompt).  The workflow allowlist stages at ``/workflow`` through
@@ -155,8 +170,8 @@ class FleetContainerSandbox(DockerSandbox):
     def _args(self):
         # Not --workdir=/testbed: Docker would create it root-owned,
         # and with ALL capabilities dropped nobody could hand it to
-        # the attempt uid.  /testbed arrives by docker cp instead,
-        # carrying the copy's own ownership; exec names it per call.
+        # the attempt uid.  The tree arrives by docker cp instead,
+        # carrying the copy's own ownership; exec names /testbed.
         args = ["--workdir=/" if a == "--workdir=/testbed" else a
                 for a in docker_args(self.image, self.name)]
         # Insert before the image: docker_args ends [image, -c, sleep].
@@ -208,11 +223,16 @@ class FleetContainerSandbox(DockerSandbox):
             # rather than lending the attempt somebody else's tree.
             self._run(["docker", "exec", "--user", "0:0", "--workdir", "/",
                        self.name, "/bin/sh", "-c",
-                       "rm -rf /testbed /workflow"],
+                       "rm -rf /testbed /workflow /sandbox && "
+                       "mkdir -p /sandbox/attempt"],
                       check=True, capture_output=True, timeout=60)
             self._run(["docker", "cp", str(self.directory),
-                       self.name + ":/testbed"],
+                       self.name + ":" + FLEET_CONTAINER_TREE],
                       check=True, capture_output=True, timeout=600)
+            self._run(["docker", "exec", "--user", "0:0", "--workdir", "/",
+                       self.name, "/bin/sh", "-c",
+                       f"ln -s {FLEET_CONTAINER_TREE} /testbed"],
+                      check=True, capture_output=True, timeout=60)
             state = self.execute(
                 "git config --global --add safe.directory /testbed && "
                 "git rev-parse HEAD && git status --porcelain")
@@ -230,6 +250,7 @@ class FleetContainerSandbox(DockerSandbox):
                 "mounts": [],
                 "network": "none",
                 "transfer": "docker cp (no mounts)",
+                "container_tree": FLEET_CONTAINER_TREE,
                 "isolation_evidence": self.isolation_evidence,
             }
             return self

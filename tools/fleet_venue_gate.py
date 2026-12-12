@@ -45,7 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from benchmark_runner.isolation import FleetContainerSandbox  # noqa: E402
+from benchmark_runner.isolation import (  # noqa: E402
+    FLEET_CONTAINER_TREE, FleetContainerSandbox)
 from benchmark_runner.production_isolation import (  # noqa: E402
     audit_git_copy, grading_environment, prune_git_copy)
 
@@ -352,6 +353,7 @@ def main():
                            "echo python:$(command -v python)",
                            "echo PATH=$PATH",
                            "python -m pytest --version",
+                           "echo tree:$(pwd -P)",
                            "git remote; git for-each-ref; ls /"]), timeout=120)
                 row["in_container_probe"] = probe
                 if probe["stdout"].count("absent:") != len(host_paths):
@@ -359,6 +361,9 @@ def main():
                 if "python:/opt/fleet-venv/bin/python" not in probe["stdout"]:
                     row["failures"].append(
                         "bash -lc python is not the venv python")
+                if f"tree:{FLEET_CONTAINER_TREE}" not in probe["stdout"]:
+                    row["failures"].append(
+                        "resolved workdir is not the deeper container tree")
                 command = row["acceptance_command"]
                 suite = heartbeat(
                     f"oracle smoke {name}",
