@@ -1,0 +1,338 @@
+"""Pure production freeze builder: explicit inputs, fail closed, no I/O.
+
+Nothing here runs a campaign, a model, a grader, or a generated script.
+Scripts are inspected as text only.
+"""
+import copy
+import hashlib
+
+import pytest
+
+from benchmark_runner.production_freeze import (
+    REQUIRED_GATES,
+    STUDY_P_ARM_IDENTITIES,
+    STUDY_P_GAP,
+    ProductionFreezeError,
+    build_campaign_script,
+    build_cluster_manifests,
+    build_production_freeze,
+    deterministic_json,
+    verify_production_freeze,
+)
+from benchmark_runner.store import canonical, sha
+
+SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
+DIGEST = "d" * 64
+
+
+def _hash(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def fleet(cluster_id="L-09", position=4):
+    text = f"Implement the registered fleet task for {cluster_id}."
+    return {
+        "cluster_id": cluster_id, "position": position, "task_kind": "fleet_repo",
+        "repo": "example/fleet-repo", "base_commit": SHA_A, "task_text": text,
+        "task_text_sha256": _hash(text), "copy_root": "/var/lib/runner/test-copies",
+        "environment": {"id": "fleet-py312", "description": "Python 3.12, locked deps",
+                        "definition_sha256": DIGEST},
+        "oracle": {"kind": "test_suite", "command": "python -m pytest tests -q",
+                   "timeout_seconds": 1800},
+    }
+
+
+def swe(cluster_id="L-24", position=3):
+    text = "A real hydrated issue: the parser drops a trailing record."
+    return {
+        "cluster_id": cluster_id, "position": position, "task_kind": "swe_bench",
+        "repo": "example/upstream", "base_commit": SHA_B, "task_text": text,
+        "task_text_sha256": _hash(text), "instance_id": "example__upstream-123",
+        "image": f"registry.example/swe/example__upstream-123@sha256:{DIGEST}",
+        "hydration": {"source": "princeton-nlp/SWE-bench_Verified",
+                      "source_revision": SHA_C, "problem_statement_sha256": _hash(text),
+                      "hidden_fields_stripped": True, "gold_patch_excluded": True,
+                      "test_patch_excluded": True},
+        "environment": {"id": "swe-image", "description": "digest-pinned eval image",
+                        "definition_sha256": DIGEST},
+        "oracle": {"kind": "swe_bench_verified", "harness_commit": SHA_A,
+                   "tasks_commit": SHA_B, "timeout_seconds": 7200},
+    }
+
+
+def spec(wave="L-A", *, gates_verified=True):
+    if wave == "P":
+        clusters = [fleet("P-01", 1)]
+        orders = {"P-01": ["P2", "P1"]}
+        attempts = 2
+    else:
+        clusters = [fleet(), swe()]  # deliberately out of position order
+        orders = {"L-24": ["C", "A", "B", "D"],
+                  "L-09": ["spec_kit_aee_authored", "baseline",
+                           "spec_kit_aee", "spec_kit"]}
+        attempts = 8
+    scored = attempts * 250_000
+    return {
+        "wave_id": wave, "seed": 12345, "clusters": clusters, "arm_orders": orders,
+        "harness": {"commit": SHA_C, "files": {"src/benchmark_runner/runner.py": DIGEST}},
+        "serving": {"alias": "local-model", "endpoint": "http://127.0.0.1:8080/v1",
+                    "recipe": {"context_size": 65536, "parallel": 1}},
+        "runner_config": {
+            "provider_backend": "local", "model": "local-model",
+            "local_base_url": "http://127.0.0.1:8080/v1", "context": 65536,
+            "max_input_tokens": 57344, "max_output_tokens": 8192,
+            "timeout_seconds": 7200, "max_calls": 120, "global_cap_usd": 100,
+            "attempt_cap_usd": 25, "price_snapshot_id": "local-inference",
+            "price_source": "local", "budget_authorization": "test ruling",
+            "prices": {"input": 0.0, "cached_input": 0.0, "output": 0.0},
+            "transport": {"min_request_gap_seconds": 1.0, "max_http_attempts": 6,
+                          "base_backoff_seconds": 2.0, "max_backoff_seconds": 120.0,
+                          "max_total_backoff_seconds": 300.0},
+            # Test ruling only, in production_ledger's exact shape and
+            # keyed by the freeze wave_id; not a program allocation.
+            "production_ledger_allocation": {
+                "ruling_id": "test-fixture-ruling (not a program ruling)",
+                "program_cap": 41_000_000,
+                "tranche_caps": {"tranche1": 19_000_000, "tranche2": 22_000_000},
+                "wave_caps": {wave: scored},
+                "wave_tranche": {wave: "tranche2"},
+                "extras_allocation": "tranche1",
+                "seed": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
+                "overhead": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
+                "probe": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
+            },
+            "production_ledger_root": "/var/lib/runner/production-ledger",
+        },
+        "caps": {"per_attempt_tokens": 250_000, "wave_planning_tokens": scored - 100_000,
+                 "tranche_tokens": scored + 1_000_000, "program_tokens": 41_000_000},
+        "allocation": {
+            "ruling_record": "owner allocation ruling (test)", "tranche_id": "tranche-2",
+            "tranche_prior_charged_tokens": 0, "program_prior_charged_tokens": 1_000_000,
+            "scored_allocation_tokens": scored, "extras_allocation_tokens": 300_000,
+            "overhead_allocation_tokens": 100_000,
+        },
+        "gates": {name: {"verified": gates_verified,
+                         "evidence_sha256": DIGEST if gates_verified else None}
+                  for name in REQUIRED_GATES},
+    }
+
+
+def test_mixed_l_freeze_order_identity_and_eligibility():
+    freeze = build_production_freeze(spec())
+    assert freeze["production_eligible"] is True and freeze["production_gaps"] == []
+    assert [t["cluster_id"] for t in freeze["tasks"]["tasks"]] == ["L-24", "L-09"]
+    # SWE task_id is the upstream instance (grading sends it as instance_id).
+    assert freeze["tasks"]["tasks"][0]["instance_id"] == "example__upstream-123"
+    assert [e["arm"] for e in freeze["schedule"][:4]] == [
+        "spec_kit_aee", "baseline", "spec_kit", "spec_kit_aee_authored"]
+    assert freeze["schedule"][0]["verifier_provenance"] == "preexisting"
+    assert freeze["schedule"][3]["verifier_provenance"] == "authored_for_task"
+    assert freeze["all_ceiling_worst_case_tokens"] == 2_000_000
+    assert freeze["config"]["token_cap"] == 250_000
+    assert verify_production_freeze(freeze) is freeze
+
+
+@pytest.mark.parametrize("wave", ["L-A", "L-B"])
+def test_both_l_waves_use_same_builder(wave):
+    assert build_production_freeze(spec(wave))["wave_id"] == wave
+
+
+def test_deterministic_regardless_of_input_order():
+    one, two = spec(), spec()
+    two["clusters"] = list(reversed(two["clusters"]))
+    two["arm_orders"] = dict(reversed(list(two["arm_orders"].items())))
+    a, b = build_production_freeze(one), build_production_freeze(two)
+    assert a == b and deterministic_json(a) == deterministic_json(b)
+    assert deterministic_json(a).endswith("\n")
+
+
+def test_inputs_are_not_mutated():
+    original = spec()
+    snapshot = copy.deepcopy(original)
+    build_production_freeze(original)
+    assert original == snapshot
+
+
+def test_tampered_freeze_fails_verification():
+    freeze = build_production_freeze(spec())
+    freeze["caps"]["per_attempt_tokens"] += 1
+    with pytest.raises(ProductionFreezeError, match="modified"):
+        verify_production_freeze(freeze)
+
+
+def test_unverified_gates_are_named_gaps_not_runnable():
+    freeze = build_production_freeze(spec(gates_verified=False))
+    assert freeze["production_eligible"] is False
+    assert freeze["production_gaps"] == [f"gate_not_verified:{n}" for n in REQUIRED_GATES]
+    assert freeze["config"]["grader_smoke_verified"] is False
+
+
+def test_study_p_identities_distinct_and_always_ineligible():
+    freeze = build_production_freeze(spec("P"))  # all gates "verified"
+    assert freeze["production_eligible"] is False
+    assert freeze["production_gaps"] == [STUDY_P_GAP]
+    assert [e["arm"] for e in freeze["schedule"]] == ["P2", "P1"]
+    assert freeze["arm_identities"] == STUDY_P_ARM_IDENTITIES
+    assert STUDY_P_ARM_IDENTITIES["P1"]["label"] == "executable-only"
+    assert "no constitution, spec, plan" in STUDY_P_ARM_IDENTITIES["P1"]["definition"]
+    assert "full prose ceremony" in STUDY_P_ARM_IDENTITIES["P2"]["label"]
+    assert "B-10.1" in STUDY_P_ARM_IDENTITIES["P2"]["definition"]
+    assert all(v["mapped_to_study_l_arm"] is None
+               for v in STUDY_P_ARM_IDENTITIES.values())
+    assert not ({e["arm"] for e in freeze["schedule"]}
+                & {"baseline", "spec_kit", "spec_kit_aee", "spec_kit_aee_authored"})
+
+
+@pytest.mark.parametrize("order", [["baseline", "P2"], ["A", "P2"], ["P1", "P3"],
+                                   ["P1"], ["P1", "P1"]])
+def test_study_p_rejects_l_arms_letters_and_bad_orders(order):
+    bad = spec("P")
+    bad["arm_orders"]["P-01"] = order
+    with pytest.raises(ProductionFreezeError):
+        build_production_freeze(bad)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda s: s.pop("allocation"),
+    lambda s: s["allocation"].pop("ruling_record"),
+    lambda s: s["allocation"].update(scored_allocation_tokens=1_999_999),
+    lambda s: s["allocation"].update(tranche_prior_charged_tokens=10_000_000),
+    lambda s: s["allocation"].update(program_prior_charged_tokens=40_000_000),
+    lambda s: s["caps"].update(wave_planning_tokens=99_000_000),
+    lambda s: s["caps"].update(per_attempt_tokens=True),
+    lambda s: s.pop("caps"),
+])
+def test_allocation_and_caps_fail_closed(mutate):
+    bad = spec()
+    mutate(bad)
+    with pytest.raises(ProductionFreezeError):
+        build_production_freeze(bad)
+
+
+def _swe_in(s):
+    return next(c for c in s["clusters"] if c["task_kind"] == "swe_bench")
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda s: _swe_in(s).pop("hydration"),
+    lambda s: _swe_in(s).pop("image"),
+    lambda s: _swe_in(s).update(image="registry.example/swe:latest"),
+    lambda s: _swe_in(s).update(image=f"registry.example/swe:latest@sha256:{DIGEST}"),
+    lambda s: _swe_in(s).update(image="registry.example/swe@sha256:abc"),
+    lambda s: _swe_in(s)["hydration"].update(hidden_fields_stripped=False),
+    lambda s: _swe_in(s)["hydration"].update(source_revision="c104f84"),
+    lambda s: _swe_in(s).update(instance_id="L-24"),
+    lambda s: _swe_in(s).update(test_patch="hidden"),
+    lambda s: _swe_in(s).update(FAIL_TO_PASS=["t"]),
+    lambda s: _swe_in(s)["oracle"].update(harness_commit="02e7a74"),
+])
+def test_swe_hydration_digest_and_hidden_material_fail_closed(mutate):
+    bad = spec()
+    mutate(bad)
+    with pytest.raises(ProductionFreezeError):
+        build_production_freeze(bad)
+
+
+def test_unhydrated_placeholder_rejected_even_with_matching_hash():
+    bad = spec()
+    cluster = _swe_in(bad)
+    cluster["task_text"] = "Benchmark-grade instance x (hidden acceptance tests)"
+    cluster["task_text_sha256"] = _hash(cluster["task_text"])
+    cluster["hydration"]["problem_statement_sha256"] = cluster["task_text_sha256"]
+    with pytest.raises(ProductionFreezeError, match="placeholder"):
+        build_production_freeze(bad)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda s: s["clusters"][0].update(base_commit="f9cf12c2"),
+    lambda s: s["clusters"][0].update(base_commit="A" * 40),
+    lambda s: s["harness"].update(commit="74579f21"),
+    lambda s: s["clusters"][0].update(task_text_sha256=DIGEST),
+    lambda s: s["clusters"][0].pop("environment"),
+    lambda s: s["clusters"][0].pop("oracle"),
+    lambda s: s["clusters"][0].update(position=9),  # position gap
+    lambda s: s["arm_orders"].update({"L-24": ["A", "B", "C", "E"]}),
+    lambda s: s["arm_orders"].update({"L-24": ["A", "B", "C"]}),
+    lambda s: s["arm_orders"].pop("L-09"),
+    lambda s: s.update(wave_id="L-0"),
+    lambda s: s["runner_config"].update(provider_backend="paid"),
+    lambda s: s["runner_config"].update(context=65000),
+    lambda s: s["runner_config"].update(model="other"),
+    lambda s: s["gates"]["isolation"].update(evidence_sha256=None),
+    lambda s: s["gates"].pop("capture_denominator"),
+    lambda s: s["harness"]["files"].update({"../escape.py": DIGEST}),
+    lambda s: s["serving"].update(api_key="nope"),
+])
+def test_general_fail_closed(mutate):
+    bad = spec()
+    mutate(bad)
+    with pytest.raises(ProductionFreezeError):
+        build_production_freeze(bad)
+
+
+def test_cluster_manifests_hash_and_contents():
+    freeze = build_production_freeze(spec())
+    manifests = build_cluster_manifests(freeze)
+    assert list(manifests) == ["manifest-L-09.json", "manifest-L-24.json"]
+    for manifest in manifests.values():
+        body = {k: v for k, v in manifest.items() if k != "manifest_sha256"}
+        assert manifest["manifest_sha256"] == sha(canonical(body))
+        assert manifest["freeze_id"] == freeze["freeze_id"]
+        assert len(manifest["attempt_ids"]) == 4
+    assert manifests["manifest-L-24.json"]["task"]["hydration"]["source_revision"] == SHA_C
+
+
+def _script(freeze):
+    return build_campaign_script(
+        freeze, freeze_path="/var/lib/runner/freeze.json",
+        store_path="/var/lib/runner/wave-store", harness_root="/var/lib/runner/harness")
+
+
+def test_eligible_script_text_refuses_store_and_reports_progress():
+    freeze = build_production_freeze(spec())
+    script = _script(freeze)
+    assert "refusing existing store" in script
+    assert '[ -e "$STORE_PATH" ] || [ -L "$STORE_PATH" ]' in script
+    assert "date -u +%Y-%m-%dT%H:%M:%SZ" in script
+    assert "clusters=2 attempts=8" in script and "step %s/3" in script
+    assert freeze["freeze_id"] in script and "exact freeze_id" in script
+    assert "aee-bench --root" in script and "CANCEL" not in script
+
+
+def test_ineligible_and_p_scripts_have_no_runner_invocation():
+    for freeze in (build_production_freeze(spec(gates_verified=False)),
+                   build_production_freeze(spec("P"))):
+        script = _script(freeze)
+        assert "aee-bench" not in script
+        assert "production ineligible" in script and "exit 2" in script
+        assert "refusing existing store" in script
+    assert "study_p_harness_identity_unimplemented" in _script(build_production_freeze(spec("P")))
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"freeze_path": "relative.json"},
+    {"store_path": "/tmp/x\nrm -rf /"},
+    {"harness_root": ""},
+    {"runner_executable": "aee-bench; rm -rf /"},
+])
+def test_script_paths_and_executable_validated(kwargs):
+    args = {"freeze_path": "/a/f.json", "store_path": "/a/store", "harness_root": "/a/h"}
+    args.update(kwargs)
+    with pytest.raises(ProductionFreezeError):
+        build_campaign_script(build_production_freeze(spec()), **args)
+
+
+def test_missing_ledger_config_is_a_named_gap_and_malformed_refuses():
+    missing = spec()
+    del missing["runner_config"]["production_ledger_allocation"]
+    del missing["runner_config"]["production_ledger_root"]
+    freeze = build_production_freeze(missing)
+    assert freeze["config"]["production"] is True
+    assert freeze["production_eligible"] is False
+    assert freeze["production_gaps"] == [
+        "production_ledger_allocation_missing", "production_ledger_root_missing"]
+    bad = spec()
+    bad["runner_config"]["production_ledger_allocation"]["wave_caps"] = {"wave_la": 1}
+    bad["runner_config"]["production_ledger_allocation"]["wave_tranche"] = {"wave_la": "tranche2"}
+    with pytest.raises(ProductionFreezeError, match="wave 'L-A'"):
+        build_production_freeze(bad)

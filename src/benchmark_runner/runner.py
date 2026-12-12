@@ -24,6 +24,8 @@ from .context import (AUTHORED_TURN_EXCERPT_CHARS, OBSERVATION_MASK_RECENT_K,
 from .experiment import verify_freeze, verifier_provenance_of
 from .fleet import copy_path, is_fleet_task, validate_fleet_task
 from .isolation import DirectorySandbox, DockerSandbox
+from .production_isolation import require_isolated_copy, require_production_sandbox
+from .production_ledger import ProductionLedger, validate_allocation_config
 from .residual import ResidualSession
 from .provider import (AttemptWallExpiredError, OpenAIProvider, ProviderError,
                        provider_spec, transport_policy)
@@ -1888,8 +1890,151 @@ def make_sandbox(task, entry):
     return DockerSandbox(task["image"])
 
 
+# --- production wiring (2026-12-12) -------------------------------------
+# Opt-in by declaration only: a config carrying neither the freeze
+# builder's ``production: True`` nor its ``wave_id`` (L-A/L-B/P, the
+# builder's config shape before the explicit flag) takes none of the
+# paths below, so every recorded non-production manifest reproduces
+# its semantics exactly.  A declared production config fails closed:
+# no ruled ledger allocation, no persistent ledger root, an
+# ineligible freeze, or unledgered setup construction refuses before
+# validate_live contacts anything; each attempt reserves its full
+# ceiling before its started event; and no provider is created until
+# the fleet copy audit and the production sandbox gate pass.
+PRODUCTION_WAVES = ("L-A", "L-B", "P")
+
+
+def _production_context(manifest):
+    """Validated production context, or None for a non-production
+    manifest.  The builder's summary ``allocation`` is deliberately
+    not accepted here: it names no seed/overhead/probe/extras lines,
+    so the full ``production_ledger_allocation`` that
+    production_ledger validates, keyed by the config's wave_id, is
+    required and never derived or defaulted."""
+    cfg = manifest.get("config") or {}
+    if cfg.get("production") is not True and cfg.get("wave_id") not in PRODUCTION_WAVES:
+        return None
+    if manifest.get("kind") == "production_freeze" \
+            and manifest.get("production_eligible") is not True:
+        raise ValueError("production freeze is not production eligible: "
+                         f"{manifest.get('production_gaps')}")
+    wave = cfg.get("wave_id")
+    if wave not in PRODUCTION_WAVES:
+        raise ValueError(f"production config must name wave_id in {PRODUCTION_WAVES}")
+    allocation = cfg.get("production_ledger_allocation")
+    if allocation is None:
+        raise ValueError(
+            "production config requires production_ledger_allocation "
+            "(the ruled seed/overhead/probe/extras/wave lines); the "
+            "summary allocation does not name them and none is invented")
+    validate_allocation_config(allocation)  # LedgerError (ValueError) on any gap
+    if wave not in allocation["wave_caps"]:
+        raise ValueError(f"production ledger wave_caps must name {wave!r} exactly")
+    ledger_root = cfg.get("production_ledger_root")
+    if not isinstance(ledger_root, str) or not Path(ledger_root).is_absolute():
+        raise ValueError(
+            "production config requires an absolute production_ledger_root: "
+            "caps are checked against the persistent ledger's prior "
+            "charges, never a fresh per-store balance")
+    ceiling = cfg.get("token_cap")
+    if type(ceiling) is not int or ceiling <= 0:
+        raise ValueError("production config requires a positive integer token_cap")
+    if construction_enabled(cfg):
+        raise ValueError(
+            "production setup construction is unledgered spend and is "
+            "refused; the freeze builder's arm-scoped setup keys do not "
+            "enable it")
+    summary = cfg.get("allocation") if isinstance(cfg.get("allocation"), dict) else {}
+    priors = {}
+    for scope, field in (("program", "program_prior_charged_tokens"),
+                         (allocation["wave_tranche"][wave],
+                          "tranche_prior_charged_tokens")):
+        if field in summary:
+            if type(summary[field]) is not int or summary[field] < 0:
+                raise ValueError(f"production allocation.{field} must be a "
+                                 "nonnegative integer")
+            priors[scope] = max(priors.get(scope, 0), summary[field])
+    return {"wave": wave, "allocation": allocation, "priors": priors,
+            "ledger_root": ledger_root, "ceiling": ceiling, "ledger": None}
+
+
+def _open_production_ledger(production):
+    """Open the persistent ledger and prove it carries the freeze's
+    prior charges: a fresh root under a freeze that records prior
+    spend would check every cap against a balance that never
+    happened, so it refuses instead of seeding anything itself."""
+    ledger = ProductionLedger(production["allocation"],
+                              root=production["ledger_root"])
+    for scope, prior in production["priors"].items():
+        if ledger.committed(scope) < prior:
+            raise ValueError(
+                f"production ledger {scope} committed "
+                f"{ledger.committed(scope)} is below the freeze's prior "
+                f"charges {prior}; the persistent ledger was not seeded "
+                "with the recorded prior spend")
+    production["ledger"] = ledger
+    return ledger
+
+
+def _measured_call_tokens(store, attempt_id):
+    """Measured native tokens from the store's call events, or None
+    when spend is unknown: no calls at all, or any call whose usage
+    was not reported.  Unknown is never estimated here -- the caller
+    keeps the full reservation (attempt_token_usage's reservation
+    bound is a ceiling check, not a measured charge)."""
+    calls = [c for c in store.events("calls") if c.get("attempt_id") == attempt_id]
+    if not calls:
+        return None
+    total = 0
+    for call in calls:
+        for field in ("input_tokens", "output_tokens"):
+            value = call.get(field)
+            if type(value) is not int or value < 0:
+                return None
+            total += value
+    return total
+
+
+def _settle_production(production, store, identity, status, provider_created):
+    """Settle one attempt's reservation, or keep it standing.
+
+    A limit is ceiling-censored (measured tokens recorded beside the
+    ceiling charge when known, never substituted); a completed
+    attempt settles at its measured store calls; an attempt that
+    never reached provider creation spent provably nothing; anything
+    else (error or interrupt after a provider existed, unreported
+    usage, no calls) keeps its full reservation."""
+    attempt_id = identity["attempt_id"]
+    ledger = production["ledger"]
+    if not provider_created:
+        return ledger.settle(attempt_id, actual_tokens=0)
+    measured = _measured_call_tokens(store, attempt_id)
+    if status == "limit":
+        return ledger.settle(attempt_id, censored=True, actual_tokens=measured)
+    if status == "completed" and measured is not None:
+        return ledger.settle(attempt_id, actual_tokens=measured)
+    return None
+
+
+def _gate_production_sandbox(task, entry, sandbox):
+    """Fleet copy audit plus sandbox gate, before provider creation.
+
+    Evidence is what the sandbox itself produced (its
+    ``isolation_evidence`` attribute or details entry), never a
+    manifest assertion: a DirectorySandbox with no container or
+    mount-namespace evidence is refused by production_isolation."""
+    if is_fleet_task(task):
+        require_isolated_copy(copy_path(task, entry["arm"]), task["base_commit"])
+    details = sandbox.details or {}
+    evidence = getattr(sandbox, "isolation_evidence", None)
+    if evidence is None:
+        evidence = details.get("isolation_evidence")
+    return require_production_sandbox(details, evidence)
+
+
 def run(root, manifest, output, arm=None, smoke=False):
     verify_freeze(root, manifest)
+    production = _production_context(manifest)
     validate_live(manifest, smoke)
     # Deferred to avoid a module cycle (see execute_attempt).
     from .matched_repair import REPAIR_DEPENDENT_ARMS, diagnostic_available
@@ -1902,6 +2047,8 @@ def run(root, manifest, output, arm=None, smoke=False):
         else:
             write_json(path, manifest, exclusive=True)
         cfg = manifest["config"]
+        if production is not None:
+            _open_production_ledger(production)
         budget = Budget(store, cfg["global_cap_usd"], cfg["attempt_cap_usd"])
         outcomes = {e["attempt_id"]: e for e in store.events("attempts")}
         tasks = {t["instance_id"]: t for t in manifest["tasks"]["tasks"]}
@@ -2035,12 +2182,21 @@ def run(root, manifest, output, arm=None, smoke=False):
                                                        "timestamp": utc()})
                         break
                     continue
+            if production is not None:
+                # Full ceiling reserved before the started event and
+                # any provider: a HardStop records its tripwire and
+                # propagates, so nothing is admitted past a cap.
+                production["ledger"].reserve_attempt(
+                    entry["attempt_id"], production["wave"],
+                    production["ceiling"], tripwire_store=store,
+                    identity=identity)
             started = {**identity, "status": "started", "timestamp": utc()}
             if probe is not None:
                 started["worker_probe"] = probe
             store.append("attempts", started)
             tick, result = time.monotonic(), {}
             status, reason = "completed", None
+            provider_created = False
             try:
                 with make_sandbox(tasks[entry["task_id"]], entry) as sandbox:
                     # base commit equality prevents a patched image from masquerading as clean.
@@ -2048,7 +2204,11 @@ def run(root, manifest, output, arm=None, smoke=False):
                     if check["exit_code"] or check["stdout"].strip() != tasks[entry["task_id"]]["base_commit"]:
                         raise RuntimeError("solver image does not contain a clean base checkout")
                     store.append("images", {**identity, **sandbox.details})
+                    if production is not None:
+                        _gate_production_sandbox(
+                            tasks[entry["task_id"]], entry, sandbox)
                     provider = make_provider(cfg, store, budget, identity)
+                    provider_created = True
                     try:
                         result = execute_attempt(root, tasks[entry["task_id"]], entry["arm"], provider,
                                                  sandbox, store, identity, cfg, manifest)
@@ -2088,6 +2248,9 @@ def run(root, manifest, output, arm=None, smoke=False):
                 status, reason = "error", error_reason(e)
             store.append("attempts", {**identity, **result, "status": status, "reason": reason,
                                       "timestamp": utc(), "duration_seconds": time.monotonic()-tick})
+            if production is not None:
+                _settle_production(production, store, identity, status,
+                                   provider_created)
             # Stop policy (2026-10-21, PC-8): the halt is classified
             # and recorded as a tripwire event, and behavior follows
             # the classification. A proven model outcome stands as
