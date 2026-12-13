@@ -53,6 +53,12 @@
         "requirements": null,
         "system_probes": []
       },
+      "image_stub": {
+        "deviation": "owner Decision 39, 2026-12-13: base core_search.py:48-49 hard-codes a Muse VM credential-machinery import absent from repo/CI/image; minimal stub in L-10 image only, identical all arms, add_surrogate_to_request raises, read_json_response JSON-decodes, no credential machinery, real VM module never copied",
+        "file": "l10-dynamic-credentials-stub.py",
+        "module": "dynamic_credentials",
+        "sha256": "afec14fd4812bfc725d5744cf77b6e674807af62724e78bbc9fd5df1e5ae8318"
+      },
       "kind": "pip",
       "operator_lock": {
         "file": "l10-requirements.lock.txt",
@@ -120,7 +126,8 @@
     "apt toolchain packages are named, not version-pinned; the resulting per-cluster image digest is the production pin",
     "PATH (Decision 33): /etc/profile.d/fleet-venv.sh prepends /opt/fleet-venv/bin after Debian /etc/profile resets PATH, so bash -lc resolves the venv python",
     "L-10 (Decision 38): AXIOVEX/glossa-lab at base carries no backend lock, constraints, or requirements file and its CI install is unpinned, so the grading environment is an operator-generated hash-pinned lock (tools/fleet_images/l10-requirements.lock.txt, inputs l10-requirements.in) resolved with --exclude-newer at the base commit date 2026-11-06T18:27:46Z, Python 3.12 x86_64-manylinux_2_36, deps only with no editable/source install; backend/pyproject.toml is still hash-checked at base before the build, and the acceptance command is the sole CI backend-tests job with only workspace/temp paths spelled generically",
-    "L-14: engine base 0f2efcf96f032ae1cb0f25409f5464c1ba8b779d differs from the other engine clusters; its requirements/ci.txt hash is the same 2d091b3c pin, re-hashed at base in gate-LB and hash-checked again venue-side"
+    "L-14: engine base 0f2efcf96f032ae1cb0f25409f5464c1ba8b779d differs from the other engine clusters; its requirements/ci.txt hash is the same 2d091b3c pin, re-hashed at base in gate-LB and hash-checked again venue-side",
+    "L-10 (Decision 39): minimal dynamic_credentials stub (tools/fleet_images/l10-dynamic-credentials-stub.py, SHA-256 afec14fd4812bfc725d5744cf77b6e674807af62724e78bbc9fd5df1e5ae8318) baked into the L-10 image venv only, identical for every arm; surrogate attachment raises, read_json_response JSON-decodes; no credential machinery and the real VM module is never copied"
   ],
   "local_registry_image": "registry:3.1.4@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
   "schema": "wave-lb-fleet-sandbox-images-v1",

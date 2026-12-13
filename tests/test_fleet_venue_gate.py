@@ -116,3 +116,42 @@ def test_l10_operator_lock_is_the_only_deviation(tmp_path):
         bad.write_text(json.dumps(data))
         with pytest.raises(ValueError):
             gate.load_manifest(bad, "lb")
+
+
+def test_l10_decision39_stub_only_raises_and_decodes(tmp_path):
+    import io
+    import json
+    m = gate.load_manifest(gate.MANIFESTS["lb"], "lb")
+    assert [c["cluster"] for c in m["clusters"]
+            if c.get("image_stub")] == ["L-10"]
+    l10 = [c for c in m["clusters"] if c["cluster"] == "L-10"][0]
+    assert l10["image_stub"]["module"] == "dynamic_credentials"
+    assert any("Decision 39" in d for d in m["known_deviations"])
+    path = ROOT / "tools/fleet_images" / l10["image_stub"]["file"]
+    text = path.read_text()
+    assert "DEVIATION" in text and "/opt/muse" not in text
+    spec = importlib.util.spec_from_file_location("l10_stub", path)
+    stub = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stub)
+    with pytest.raises(RuntimeError, match="Decision 39"):
+        stub.add_surrogate_to_request(object(), "x",
+                                      allowed_hosts=["h"])
+    assert stub.read_json_response(
+        io.BytesIO(b'{"totalHits": 1}')) == {"totalHits": 1}
+    assert "COPY stubs/ /opt/fleet-venv" in (
+        ROOT / "tools/fleet_images/Dockerfile.pip").read_text()
+    for name in (l10["operator_lock"]["file"], l10["image_stub"]["file"]):
+        (tmp_path / name).write_bytes(
+            (ROOT / "tools/fleet_images" / name).read_bytes())
+    for mutate in (
+            lambda d: d["clusters"][4]["image_stub"].update(
+                sha256="0" * 64),
+            lambda d: d["clusters"][4].pop("image_stub"),
+            lambda d: d["clusters"][0].update(
+                image_stub=d["clusters"][4]["image_stub"])):
+        data = json.loads(gate.MANIFESTS["lb"].read_text())
+        mutate(data)
+        bad = tmp_path / "manifest-lb.json"
+        bad.write_text(json.dumps(data))
+        with pytest.raises(ValueError):
+            gate.load_manifest(bad, "lb")
