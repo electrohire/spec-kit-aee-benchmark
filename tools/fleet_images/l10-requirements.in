@@ -1,0 +1,33 @@
+# L-10 lock inputs - generated 2026-12-13 under owner Decision 38
+# Source: AXIOVEX/glossa-lab backend/pyproject.toml at 643e68d2665030c6f5d0d2272e90c980dd46cfb6
+# backend-pyproject.toml SHA256 0c9f4c70ec9d3d1a909a167d7bd30092ea522108b3ed3a833fbba678cd86a95a
+# Deps only: the glossa-lab package itself is NOT included (no source baked).
+
+# [project] dependencies (verbatim)
+python-multipart>=0.0.9
+applied-epistemic-engineering>=1.0.4,<2
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+python-json-logger>=3,<4
+aiosqlite>=0.20,<1
+reportlab>=4,<5
+matplotlib>=3.9,<4
+numpy>=1.26,<3
+psutil>=6,<8
+starlette>=1.0.1
+urllib3>=2.7.0
+idna>=3.15
+
+# [project.optional-dependencies] dev (verbatim)
+pytest>=8
+pytest-asyncio>=0.25
+httpx>=0.28,<1
+anyio>=4,<5
+ruff>=0.9,<1
+mcp>=1,<2
+
+# CI extras from .github/workflows/ci.yml at base: pip install pytest httpx anyio pytest-anyio (unpinned there)
+pytest
+httpx
+anyio
+pytest-anyio

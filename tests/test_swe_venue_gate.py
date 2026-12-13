@@ -220,3 +220,21 @@ def test_innocuous_smoke_binds_resolved_and_fails_empty_or_true(tmp_path):
             task, tmp_path / name, tmp_path, patch, "pkg.py",
             runner=runner_for(value))
         assert not bad["ok"] and bad["failures"]
+
+
+def test_lb_wave_is_the_two_django_clusters():
+    assert [(c["cluster_id"], c["instance_id"], c["base_commit"])
+            for c in gate.WAVES["lb"]] == [
+        ("L-19", "django__django-11099",
+         "d26b2424437dabeeca94d7900b37d2df4410da0c"),
+        ("L-20", "django__django-11740",
+         "003bb34b218adb23d1a7e67932a6ba9b3c4dcc81")]
+    assert gate.WAVES["la"] is gate.WAVE_LA_SWE_CLUSTERS
+    rows, images = gate.reconcile(
+        [dict(c, problem_statement="Issue.\n", image=TAG)
+         for c in gate.WAVES["lb"]],
+        [dict(c, problem_statement="Issue.\n", image=TAG)
+         for c in gate.WAVES["lb"]],
+        gate.WAVES["lb"])
+    assert [r["cluster_id"] for r in rows] == ["L-19", "L-20"]
+    assert set(images) == {"django__django-11099", "django__django-11740"}

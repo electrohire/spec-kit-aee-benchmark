@@ -64,3 +64,55 @@ def test_decision33_path_and_pytest_only_where_pins_lack_it():
     pins = (ROOT / "tools/fleet_images/pytest-deviation.txt").read_text()
     assert "pytest==9.2.0" in pins and pins.count("--hash=sha256:") == 10
     assert any("Decision 33" in d for d in m["known_deviations"])
+
+
+def test_lb_manifest_ten_fleet_clusters_exact_bases():
+    m = gate.load_manifest(gate.MANIFESTS["lb"], "lb")
+    assert [(c["cluster"], c["base_commit"][:7]) for c in m["clusters"]] == [
+        ("L-13", "45ac46e"), ("L-02", "918afb6"), ("L-07", "f9cf12c"),
+        ("L-08", "f9cf12c"), ("L-10", "643e68d"), ("L-14", "0f2efcf"),
+        ("L-04", "45ac46e"), ("L-18", "918afb6"), ("L-15", "45ac46e"),
+        ("L-01", "918afb6")]
+    la = gate.load_manifest()
+    for key in ("base_image", "uv_image", "local_registry_image"):
+        assert m[key] == la[key]
+    assert not any(c.get("extra_requirements") for c in m["clusters"])
+    assert gate.image_repo(5000, "L-10", "lb") == \
+        "127.0.0.1:5000/wave-lb-fleet-l-10"
+
+
+def test_l10_operator_lock_is_the_only_deviation(tmp_path):
+    import json
+    m = gate.load_manifest(gate.MANIFESTS["lb"], "lb")
+    l10 = [c for c in m["clusters"] if c["cluster"] == "L-10"][0]
+    assert l10["repo"] == "AXIOVEX/glossa-lab"
+    assert l10["base_commit"] == \
+        "643e68d2665030c6f5d0d2272e90c980dd46cfb6"
+    assert [c["cluster"] for c in m["clusters"]
+            if c.get("operator_lock")] == ["L-10"]
+    lock = (ROOT / "tools/fleet_images"
+            / l10["operator_lock"]["file"]).read_text()
+    assert "--hash=sha256:" in lock and "glossa" not in lock.lower() \
+        .replace("glossa-lab package", "")
+    cmd = gate.cluster_spec(l10)["acceptance_command"]
+    for fragment in ("cd backend", "GLOSSA_DEV_MODE=1", "-x",
+                     "--ignore=tests/test_pipelines_gpu.py",
+                     "--ignore=tests/test_install_gpu.py",
+                     "exit ${PIPESTATUS[0]}"):
+        assert fragment in cmd
+    assert any("Decision 38" in d for d in m["known_deviations"])
+    # Fail closed: lock drift, a missing lock, and a second lock.
+    (tmp_path / l10["operator_lock"]["file"]).write_text(lock)
+    for mutate in (
+            lambda d: d["clusters"][4]["operator_lock"].update(
+                sha256="0" * 64),
+            lambda d: d["clusters"][4].pop("operator_lock"),
+            lambda d: d["clusters"][0].update(
+                operator_lock=d["clusters"][4]["operator_lock"]),
+            lambda d: d["clusters"].reverse()):
+        data = json.loads(gate.MANIFESTS["lb"].read_text())
+        mutate(data)
+        bad = tmp_path / "manifest-lb.json"
+        bad.write_text(json.dumps(data))
+        with pytest.raises(ValueError):
+            gate.load_manifest(bad, "lb")
