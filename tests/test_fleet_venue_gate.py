@@ -155,3 +155,55 @@ def test_l10_decision39_stub_only_raises_and_decodes(tmp_path):
         bad.write_text(json.dumps(data))
         with pytest.raises(ValueError):
             gate.load_manifest(bad, "lb")
+
+
+def test_l10_decision40_exact_base_red_deselect(tmp_path):
+    import json
+    m = gate.load_manifest(gate.MANIFESTS["lb"], "lb")
+    node = "tests/test_aee_core.py::test_score_dict_shape"
+    assert gate.L10_BASE_RED_DESELECT == node
+    assert [c["cluster"] for c in m["clusters"]
+            if c.get("base_red_deselect")] == ["L-10"]
+    l10 = [c for c in m["clusters"] if c["cluster"] == "L-10"][0]
+    assert l10["base_red_deselect"]["nodeid"] == node
+    assert "Decision 40" in l10["base_red_deselect"]["deviation"]
+    assert any("Decision 40" in d for d in m["known_deviations"])
+    cmd = gate.cluster_spec(l10)["acceptance_command"]
+    assert re.findall(r"--deselect[= ](\S+)", cmd) == [node]
+    assert " -x " in cmd  # the rest of the CI argv stands
+    for c in m["clusters"]:
+        if c["cluster"] != "L-10":
+            assert "--deselect" not in \
+                gate.cluster_spec(c)["acceptance_command"]
+    for name in (l10["operator_lock"]["file"], l10["image_stub"]["file"]):
+        (tmp_path / name).write_bytes(
+            (ROOT / "tools/fleet_images" / name).read_bytes())
+
+    def strip(d):
+        env = d["clusters"][4]["environment"]
+        env["acceptance_command"] = env["acceptance_command"].replace(
+            f" --deselect={node}", "")
+
+    def widen(d):
+        env = d["clusters"][4]["environment"]
+        env["acceptance_command"] = env["acceptance_command"].replace(
+            " -x ", " --deselect=tests/test_aee_core.py -x ")
+
+    def swap(d):
+        env = d["clusters"][4]["environment"]
+        env["acceptance_command"] = env["acceptance_command"].replace(
+            node, "tests/test_other.py::test_x")
+
+    for mutate in (
+            strip, widen, swap,
+            lambda d: d["clusters"][4].pop("base_red_deselect"),
+            lambda d: d["clusters"][4]["base_red_deselect"].update(
+                nodeid="tests/test_other.py::test_x"),
+            lambda d: d["clusters"][0].update(
+                base_red_deselect=d["clusters"][4]["base_red_deselect"])):
+        data = json.loads(gate.MANIFESTS["lb"].read_text())
+        mutate(data)
+        bad = tmp_path / "manifest-lb.json"
+        bad.write_text(json.dumps(data))
+        with pytest.raises(ValueError):
+            gate.load_manifest(bad, "lb")

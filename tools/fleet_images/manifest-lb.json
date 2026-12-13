@@ -41,10 +41,14 @@
     },
     {
       "base_commit": "643e68d2665030c6f5d0d2272e90c980dd46cfb6",
+      "base_red_deselect": {
+        "deviation": "owner Decision 40, 2026-12-13: full acceptance without -x on the Decision 38/39 image measured 1 failed, 1028 passed, 12 skipped (run 49171604073); the sole base-red test asserts pre-v1.5.0 engine presence credit (0.5 == 1.0) and is unrelated to the MCP validation task, so exactly that nodeid is deselected, identical for every arm; no other test is deselected",
+        "nodeid": "tests/test_aee_core.py::test_score_dict_shape"
+      },
       "cluster": "L-10",
       "environment": {
-        "acceptance_command": "cd backend && export PYTHONPATH=\"$PWD\" GLOSSA_DATA_DIR=/tmp/glossa_test_data GLOSSA_DEV_MODE=1 && mkdir -p \"$GLOSSA_DATA_DIR\" && python -m pytest tests/ --tb=short -q --ignore=tests/test_pipelines_gpu.py --ignore=tests/test_install_gpu.py -x 2>&1 | tee pytest_output.txt; exit ${PIPESTATUS[0]}",
-        "notes": "sole backend test job in .github/workflows/ci.yml at base (SHA-256 bf7a88a815b2452911cd6d539dbe918d7dc6a729dd82b3322c2e294ca4b5170d): working-directory backend, PYTHONPATH=<workspace>/backend, GLOSSA_DATA_DIR=<runner temp>/glossa_test_data, GLOSSA_DEV_MODE=1; workspace/temp spelled generically for the container, pytest argv unchanged",
+        "acceptance_command": "cd backend && export PYTHONPATH=\"$PWD\" GLOSSA_DATA_DIR=/tmp/glossa_test_data GLOSSA_DEV_MODE=1 && mkdir -p \"$GLOSSA_DATA_DIR\" && python -m pytest tests/ --tb=short -q --ignore=tests/test_pipelines_gpu.py --ignore=tests/test_install_gpu.py --deselect=tests/test_aee_core.py::test_score_dict_shape -x 2>&1 | tee pytest_output.txt; exit ${PIPESTATUS[0]}",
+        "notes": "sole backend test job in .github/workflows/ci.yml at base (SHA-256 bf7a88a815b2452911cd6d539dbe918d7dc6a729dd82b3322c2e294ca4b5170d): working-directory backend, PYTHONPATH=<workspace>/backend, GLOSSA_DATA_DIR=<runner temp>/glossa_test_data, GLOSSA_DEV_MODE=1; workspace/temp spelled generically for the container, pytest argv unchanged except owner Decision 40 exact --deselect=tests/test_aee_core.py::test_score_dict_shape (sole measured base-red test), identical for every arm",
         "pin_files": [
           "backend/pyproject.toml"
         ],
@@ -127,7 +131,8 @@
     "PATH (Decision 33): /etc/profile.d/fleet-venv.sh prepends /opt/fleet-venv/bin after Debian /etc/profile resets PATH, so bash -lc resolves the venv python",
     "L-10 (Decision 38): AXIOVEX/glossa-lab at base carries no backend lock, constraints, or requirements file and its CI install is unpinned, so the grading environment is an operator-generated hash-pinned lock (tools/fleet_images/l10-requirements.lock.txt, inputs l10-requirements.in) resolved with --exclude-newer at the base commit date 2026-11-06T18:27:46Z, Python 3.12 x86_64-manylinux_2_36, deps only with no editable/source install; backend/pyproject.toml is still hash-checked at base before the build, and the acceptance command is the sole CI backend-tests job with only workspace/temp paths spelled generically",
     "L-14: engine base 0f2efcf96f032ae1cb0f25409f5464c1ba8b779d differs from the other engine clusters; its requirements/ci.txt hash is the same 2d091b3c pin, re-hashed at base in gate-LB and hash-checked again venue-side",
-    "L-10 (Decision 39): minimal dynamic_credentials stub (tools/fleet_images/l10-dynamic-credentials-stub.py, SHA-256 afec14fd4812bfc725d5744cf77b6e674807af62724e78bbc9fd5df1e5ae8318) baked into the L-10 image venv only, identical for every arm; surrogate attachment raises, read_json_response JSON-decodes; no credential machinery and the real VM module is never copied"
+    "L-10 (Decision 39): minimal dynamic_credentials stub (tools/fleet_images/l10-dynamic-credentials-stub.py, SHA-256 afec14fd4812bfc725d5744cf77b6e674807af62724e78bbc9fd5df1e5ae8318) baked into the L-10 image venv only, identical for every arm; surrogate attachment raises, read_json_response JSON-decodes; no credential machinery and the real VM module is never copied",
+    "L-10 (Decision 40): exact --deselect=tests/test_aee_core.py::test_score_dict_shape in the acceptance command, identical for every arm; measured sole base-red test (1 failed, 1028 passed, 12 skipped without -x, run 49171604073), a pre-v1.5.0 engine scoring assertion unrelated to the MCP validation task; -x and the rest of the CI pytest argv stand"
   ],
   "local_registry_image": "registry:3.1.4@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
   "schema": "wave-lb-fleet-sandbox-images-v1",

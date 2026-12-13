@@ -67,6 +67,12 @@ EXPECTED_CLUSTERS = {
 # Decision 38) live in the L-B manifest, in tools/ outside the frozen
 # paths; no other cluster may carry either field.
 OPERATOR_LOCK_CLUSTER = ("L-10", "AXIOVEX/glossa-lab")
+# Owner Decision 40 (2026-12-13): the sole measured L-10 base-red
+# test (1 failed, 1028 passed, 12 skipped without -x, run
+# 49171604073) is deselected exactly, identical for every arm. No
+# other cluster may deselect anything, and L-10 may deselect nothing
+# else.
+L10_BASE_RED_DESELECT = "tests/test_aee_core.py::test_score_dict_shape"
 MIN_FREE_BYTES = 30 * 1024 ** 3
 _step = 0
 _total = 0
@@ -181,6 +187,21 @@ def load_manifest(path=MANIFEST, wave="la"):
         elif stub:
             raise ValueError(f"{c['cluster']}: image stub only for "
                              "L-10 (Decision 39)")
+        deselects = re.findall(r"--deselect[= ](\S+)",
+                               spec["acceptance_command"])
+        declared = c.get("base_red_deselect")
+        if (c["cluster"], c["repo"]) == OPERATOR_LOCK_CLUSTER:
+            if not declared or \
+                    declared.get("nodeid") != L10_BASE_RED_DESELECT:
+                raise ValueError("L-10 requires its Decision 40 exact "
+                                 "base-red deselect declaration")
+            if deselects != [L10_BASE_RED_DESELECT]:
+                raise ValueError("L-10 acceptance must deselect exactly "
+                                 f"{L10_BASE_RED_DESELECT} and nothing "
+                                 "else (Decision 40)")
+        elif declared or deselects:
+            raise ValueError(f"{c['cluster']}: base-red deselect only "
+                             "for L-10 (Decision 40)")
     for key in ("base_image", "uv_image", "local_registry_image"):
         if not re.fullmatch(r"[^\s:]+:[^\s@]+@sha256:[0-9a-f]{64}",
                             manifest[key]) or ":latest@" in manifest[key]:
@@ -287,6 +308,8 @@ def main():
                 (manifest_path.parent
                  / c["image_stub"]["file"]).read_bytes())
             row["image_stub"] = c["image_stub"]
+        if c.get("base_red_deselect"):
+            row["base_red_deselect"] = c["base_red_deselect"]
         ok = True
         for pin, expected in c["pin_files"].items():
             shown = subprocess.run(
