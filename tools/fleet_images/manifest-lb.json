@@ -1,0 +1,129 @@
+{
+  "base_image": "python:3.12.6-slim-bookworm@sha256:ad48727987b259854d52241fac3bc633574364867b8e20aec305e6e7f4028b26",
+  "clusters": [
+    {
+      "base_commit": "45ac46e7d67e083638bb01defbc3bcb5a21aad4e",
+      "cluster": "L-13",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/dev.txt": "6bc90400622dd68459358411ee0a637861139f0993e820346fc389f861859a6a"
+      },
+      "repo": "electrohire/spec-kit-aee"
+    },
+    {
+      "base_commit": "918afb6e744dcaedda257006a318187ab796291b",
+      "cluster": "L-02",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/ci.txt": "2d091b3cd44b95b002a4b473eb55f91aa28a3f23fa457e14ade90eaaf100bf25"
+      },
+      "repo": "electrohire/applied-epistemic-engineering"
+    },
+    {
+      "base_commit": "f9cf12c2104fca7bcbf6967dc88ac4ca448043fa",
+      "cluster": "L-07",
+      "kind": "uv",
+      "pin_files": {
+        "pyproject.toml": "471e0b8ad10d4e656d8499c1c8b9438526bd5088eb18bf39422e72d98622d3f0",
+        "uv.lock": "7cef0c66d65f234495306f787c995847c0bc30a115a9247eaa461d8cbd8c1223"
+      },
+      "repo": "electrohire/spec-kit-aee-benchmark"
+    },
+    {
+      "base_commit": "f9cf12c2104fca7bcbf6967dc88ac4ca448043fa",
+      "cluster": "L-08",
+      "kind": "uv",
+      "pin_files": {
+        "pyproject.toml": "471e0b8ad10d4e656d8499c1c8b9438526bd5088eb18bf39422e72d98622d3f0",
+        "uv.lock": "7cef0c66d65f234495306f787c995847c0bc30a115a9247eaa461d8cbd8c1223"
+      },
+      "repo": "electrohire/spec-kit-aee-benchmark"
+    },
+    {
+      "base_commit": "643e68d2665030c6f5d0d2272e90c980dd46cfb6",
+      "cluster": "L-10",
+      "environment": {
+        "acceptance_command": "cd backend && export PYTHONPATH=\"$PWD\" GLOSSA_DATA_DIR=/tmp/glossa_test_data GLOSSA_DEV_MODE=1 && mkdir -p \"$GLOSSA_DATA_DIR\" && python -m pytest tests/ --tb=short -q --ignore=tests/test_pipelines_gpu.py --ignore=tests/test_install_gpu.py -x 2>&1 | tee pytest_output.txt; exit ${PIPESTATUS[0]}",
+        "notes": "sole backend test job in .github/workflows/ci.yml at base (SHA-256 bf7a88a815b2452911cd6d539dbe918d7dc6a729dd82b3322c2e294ca4b5170d): working-directory backend, PYTHONPATH=<workspace>/backend, GLOSSA_DATA_DIR=<runner temp>/glossa_test_data, GLOSSA_DEV_MODE=1; workspace/temp spelled generically for the container, pytest argv unchanged",
+        "pin_files": [
+          "backend/pyproject.toml"
+        ],
+        "python": "3.12",
+        "require_hashes": true,
+        "requirements": null,
+        "system_probes": []
+      },
+      "kind": "pip",
+      "operator_lock": {
+        "file": "l10-requirements.lock.txt",
+        "generated": "2026-12-13 under owner Decision 38; uv pip compile requirements.in --python-version 3.12 --python-platform x86_64-manylinux_2_36 --exclude-newer 2026-11-06T18:27:46Z --generate-hashes (base commit date cutoff); backend pyproject [project] + dev extra verbatim plus CI extras pytest/httpx/anyio/pytest-anyio; deps only, glossa-lab package not included, no source baked",
+        "inputs_file": "l10-requirements.in",
+        "inputs_sha256": "6256d2c413b67dff6cfc4b8e688fcfe9ed2ee3140803dc7d99878c860b0f2f56",
+        "sha256": "f121942a66d519ce2681e069a7682c4297f7788bfc1cff686c83da03676e5b1d"
+      },
+      "pin_files": {
+        "backend/pyproject.toml": "0c9f4c70ec9d3d1a909a167d7bd30092ea522108b3ed3a833fbba678cd86a95a"
+      },
+      "repo": "AXIOVEX/glossa-lab"
+    },
+    {
+      "base_commit": "0f2efcf96f032ae1cb0f25409f5464c1ba8b779d",
+      "cluster": "L-14",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/ci.txt": "2d091b3cd44b95b002a4b473eb55f91aa28a3f23fa457e14ade90eaaf100bf25"
+      },
+      "repo": "electrohire/applied-epistemic-engineering"
+    },
+    {
+      "base_commit": "45ac46e7d67e083638bb01defbc3bcb5a21aad4e",
+      "cluster": "L-04",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/dev.txt": "6bc90400622dd68459358411ee0a637861139f0993e820346fc389f861859a6a"
+      },
+      "repo": "electrohire/spec-kit-aee"
+    },
+    {
+      "base_commit": "918afb6e744dcaedda257006a318187ab796291b",
+      "cluster": "L-18",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/ci.txt": "2d091b3cd44b95b002a4b473eb55f91aa28a3f23fa457e14ade90eaaf100bf25"
+      },
+      "repo": "electrohire/applied-epistemic-engineering"
+    },
+    {
+      "base_commit": "45ac46e7d67e083638bb01defbc3bcb5a21aad4e",
+      "cluster": "L-15",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/dev.txt": "6bc90400622dd68459358411ee0a637861139f0993e820346fc389f861859a6a"
+      },
+      "repo": "electrohire/spec-kit-aee"
+    },
+    {
+      "base_commit": "918afb6e744dcaedda257006a318187ab796291b",
+      "cluster": "L-01",
+      "kind": "pip",
+      "pin_files": {
+        "requirements/ci.txt": "2d091b3cd44b95b002a4b473eb55f91aa28a3f23fa457e14ade90eaaf100bf25"
+      },
+      "repo": "electrohire/applied-epistemic-engineering"
+    }
+  ],
+  "decision": "Owner Decision 38, 2026-12-13: generate the L-10 lock, gate L-B 12 clusters; per-cluster images, dependencies baked, network none, digests recorded (Decisions 30/31/33 standards)",
+  "digest_route": "venue-local loopback registry only; no external publication. The registry container is removed after push and each proof runs the recorded name@sha256 reference from the venue Docker image store, with registry data retained under the gate root.",
+  "image_contents_rule": "Dependencies and toolchain only. Pin files are extracted with git show at the base commit into a builder stage and are not copied into the final stage; no target checkout, git objects, secrets, hidden tests, harness, or sibling tree is in any final image. The audited copy arrives by docker cp.",
+  "known_deviations": [
+    "benchmark: uv sync --locked --group dev --no-install-project, because installing the project would bake target source into the image; tests put the copied tree's src/ on sys.path",
+    "apt toolchain packages are named, not version-pinned; the resulting per-cluster image digest is the production pin",
+    "PATH (Decision 33): /etc/profile.d/fleet-venv.sh prepends /opt/fleet-venv/bin after Debian /etc/profile resets PATH, so bash -lc resolves the venv python",
+    "L-10 (Decision 38): AXIOVEX/glossa-lab at base carries no backend lock, constraints, or requirements file and its CI install is unpinned, so the grading environment is an operator-generated hash-pinned lock (tools/fleet_images/l10-requirements.lock.txt, inputs l10-requirements.in) resolved with --exclude-newer at the base commit date 2026-11-06T18:27:46Z, Python 3.12 x86_64-manylinux_2_36, deps only with no editable/source install; backend/pyproject.toml is still hash-checked at base before the build, and the acceptance command is the sole CI backend-tests job with only workspace/temp paths spelled generically",
+    "L-14: engine base 0f2efcf96f032ae1cb0f25409f5464c1ba8b779d differs from the other engine clusters; its requirements/ci.txt hash is the same 2d091b3c pin, re-hashed at base in gate-LB and hash-checked again venue-side"
+  ],
+  "local_registry_image": "registry:3.1.4@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
+  "schema": "wave-lb-fleet-sandbox-images-v1",
+  "uv_image": "astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027",
+  "wave": "lb"
+}

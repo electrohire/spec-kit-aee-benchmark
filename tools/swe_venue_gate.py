@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Wave L-A SWE venue gate: pinned records, image digests, audits, smokes.
+"""Wave L-A/L-B SWE venue gate: pinned records, image digests, audits, smokes.
 
 Venue-side driver (CPU/Docker only, zero model calls). It fetches the
 bank-pinned SWE-bench Verified revision from Hugging Face, reconciles
-the four Wave L-A instances against the pinned swe-bench-tasks record
+the selected wave instances against the pinned swe-bench-tasks record
 (which also supplies each upstream image name -- no name is invented
 here), pulls those images, pins them by registry digest, probes each
 image in a network-none container, builds the upstream grader
@@ -65,8 +65,23 @@ MIN_FREE_BYTES = 120 * 1024 ** 3
 # L-0 venue record: uv is absent from the runner PATH; the durable
 # tools venv built for the frozen harness is the venue route.
 DURABLE_UV = Path("/var/lib/runner/wave-l0-tools/uv-venv/bin/uv")
+# Wave L-B SWE clusters (assignment positions 16 and 23, gate-LB
+# 2026-12-13). Kept in tools/, outside the frozen paths, for the same
+# reason this driver is: gating a later wave never rewrites an L-0
+# freeze. Reconciliation still fails closed if repo, base, or problem
+# statement disagrees with either pinned record.
+WAVE_LB_SWE_CLUSTERS = (
+    {"cluster_id": "L-19", "instance_id": "django__django-11099",
+     "repo": "django/django",
+     "base_commit": "d26b2424437dabeeca94d7900b37d2df4410da0c"},
+    {"cluster_id": "L-20", "instance_id": "django__django-11740",
+     "repo": "django/django",
+     "base_commit": "003bb34b218adb23d1a7e67932a6ba9b3c4dcc81"},
+)
+WAVES = {"la": WAVE_LA_SWE_CLUSTERS, "lb": WAVE_LB_SWE_CLUSTERS}
 # preflight, dataset, upstreams, grader env, reconcile,
-# 4 x pull, 4 x build, registry, 4 x audit, 4 x smoke, record
+# n x pull, n x build, registry, n x audit, n x smoke, record.
+# Rebound in main() for the selected wave.
 TOTAL_STEPS = 7 + 4 * len(WAVE_LA_SWE_CLUSTERS)
 _step = 0
 
@@ -566,9 +581,15 @@ def clone_pinned(url: str, target: Path, commit: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--wave", choices=sorted(WAVES), default="la")
     args = parser.parse_args()
     root: Path = args.root
-    result = {"record": "wave_la_swe_venue_gate", "model_calls": 0,
+    clusters = WAVES[args.wave]
+    global TOTAL_STEPS
+    TOTAL_STEPS = 7 + 4 * len(clusters)
+    result = {"record": f"wave_{args.wave}_swe_venue_gate", "model_calls": 0,
+              "wave": args.wave,
+              "clusters": [c["cluster_id"] for c in clusters],
               "dataset": SWE_DATASET, "dataset_revision": SWE_VERIFIED_REVISION,
               "grading_pins": dict(SWE_GRADING_PINS), "root": str(root),
               "started_unix": time.time(), "failures": []}
@@ -634,7 +655,7 @@ def main() -> int:
                 timeout=900)
 
         progress("reconciling bank pin, HF records, and tasks record")
-        rows, tags = reconcile(hf_records, task_records)
+        rows, tags = reconcile(hf_records, task_records, clusters)
         result["instances"] = rows
 
         pinned, audits, smokes, configs = {}, {}, {}, {}
@@ -668,9 +689,9 @@ def main() -> int:
                 script.encode()).hexdigest()
             row["dockerfile_sha256"] = hashlib.sha256(
                 dockerfile.encode()).hexdigest()
-            repo_name = f"127.0.0.1:{port}/wave-la-swe-{instance.lower()}"
+            repo_name = f"127.0.0.1:{port}/wave-{args.wave}-swe-{instance.lower()}"
             solver_tags[instance] = f"{repo_name}:pruned-{base[:12]}"
-            stage = f"wave-la-swe-stage-{instance.lower()}:pruned-{base[:12]}"
+            stage = f"wave-{args.wave}-swe-stage-{instance.lower()}:pruned-{base[:12]}"
             built = heartbeat(f"docker build {instance}", lambda r=row: run(
                 ["docker", "build", "--no-cache", "--progress=plain",
                  "-t", stage,
@@ -779,7 +800,7 @@ def main() -> int:
 
         hydrated = rehydrate_swe_tasks(
             hf_records, revision=SWE_VERIFIED_REVISION,
-            expectations=WAVE_LA_SWE_CLUSTERS, images=solvers)
+            expectations=clusters, images=solvers)
         # Solver-visible text lives only here, on the venue.
         (root / "hydrated-tasks.json").write_text(
             json.dumps(hydrated, indent=2) + "\n", encoding="utf-8")

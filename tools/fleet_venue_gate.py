@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Wave L-A fleet images + venue proof (Owner Decisions 30/31).
+"""Wave L-A/L-B fleet images + venue proof (Owner Decisions 30/31/38).
 
 Venue-side, CPU/Docker only, zero model calls. Builds one image per
-fleet cluster (L-09, L-16, L-03, L-05, L-12, L-06) from
-tools/fleet_images/manifest.json: pin files extracted with ``git show``
+fleet cluster of the selected wave from
+tools/fleet_images/manifest.json (L-A) or manifest-lb.json (L-B):
+pin files extracted with ``git show``
 at the exact base commit and hash-checked, dependencies baked in a
 builder stage, final image = toolchain + venv only (no target tree,
 git objects, secrets, hidden tests, or harness).
@@ -51,6 +52,21 @@ from benchmark_runner.production_isolation import (  # noqa: E402
     audit_git_copy, grading_environment, prune_git_copy)
 
 MANIFEST = ROOT / "tools" / "fleet_images" / "manifest.json"
+MANIFESTS = {"la": MANIFEST,
+             "lb": ROOT / "tools" / "fleet_images" / "manifest-lb.json"}
+# Assignment order per wave; a manifest naming any other set or order
+# refuses. L-B fleet positions 13-15, 17-22, 24 (gate-LB 2026-12-13);
+# L-19/L-20 are SWE and gate through tools/swe_venue_gate.py.
+EXPECTED_CLUSTERS = {
+    "la": ["L-09", "L-16", "L-03", "L-05", "L-12", "L-06"],
+    "lb": ["L-13", "L-02", "L-07", "L-08", "L-10", "L-14", "L-04",
+           "L-18", "L-15", "L-01"],
+}
+# The one cluster whose base carries no pinned environment. Its
+# environment and operator-generated hash-pinned lock (owner
+# Decision 38) live in the L-B manifest, in tools/ outside the frozen
+# paths; no other cluster may carry either field.
+OPERATOR_LOCK_CLUSTER = ("L-10", "AXIOVEX/glossa-lab")
 MIN_FREE_BYTES = 30 * 1024 ** 3
 _step = 0
 _total = 0
@@ -100,29 +116,60 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load_manifest(path=MANIFEST):
+def cluster_spec(c):
+    """Pinned grading spec: production_isolation for every fleet repo,
+    except the manifest-carried Decision 38 environment for L-10,
+    whose base has no lock for production_isolation to pin."""
+    if c.get("environment"):
+        if (c["cluster"], c["repo"]) != OPERATOR_LOCK_CLUSTER:
+            raise ValueError(f"{c['cluster']}: manifest environment only "
+                             "for L-10 (Decision 38)")
+        return c["environment"]
+    return grading_environment(c["repo"])  # refuses unknown repos
+
+
+def load_manifest(path=MANIFEST, wave="la"):
     manifest = json.loads(Path(path).read_text())
     clusters = manifest["clusters"]
-    if [c["cluster"] for c in clusters] != \
-            ["L-09", "L-16", "L-03", "L-05", "L-12", "L-06"]:
-        raise ValueError("manifest must name the six L-A fleet clusters")
+    if [c["cluster"] for c in clusters] != EXPECTED_CLUSTERS[wave]:
+        raise ValueError(f"manifest must name the {wave} fleet clusters "
+                         f"{EXPECTED_CLUSTERS[wave]} in assignment order")
     for c in clusters:
-        spec = grading_environment(c["repo"])  # refuses unknown repos
+        spec = cluster_spec(c)
         if sorted(c["pin_files"]) != sorted(spec["pin_files"]):
             raise ValueError(f"{c['cluster']}: pin files drift from "
-                             "production_isolation")
+                             "the pinned spec")
         if not re.fullmatch(r"[0-9a-f]{40}", c["base_commit"]):
             raise ValueError(f"{c['cluster']}: base is not a full commit")
+        if not all(re.fullmatch(r"[0-9a-f]{64}", h)
+                   for h in c["pin_files"].values()):
+            raise ValueError(f"{c['cluster']}: pin hash is not sha256")
         if c["kind"] != ("uv" if spec.get("uv_sync_locked") else "pip"):
             raise ValueError(f"{c['cluster']}: kind drift")
+        if not str(spec.get("acceptance_command", "")).strip():
+            raise ValueError(f"{c['cluster']}: no acceptance command")
         extra = c.get("extra_requirements")
         if extra:
             if c["kind"] != "pip" or c["cluster"] not in ("L-16", "L-06"):
                 raise ValueError(f"{c['cluster']}: extra pins only for "
                                  "evaluator clusters (Decision 33)")
-            path = MANIFEST.parent / extra["file"]
-            if sha256_bytes(path.read_bytes()) != extra["sha256"]:
+            path_ = Path(path).parent / extra["file"]
+            if sha256_bytes(path_.read_bytes()) != extra["sha256"]:
                 raise ValueError(f"{c['cluster']}: extra pins hash drift")
+        lock = c.get("operator_lock")
+        if (c["cluster"], c["repo"]) == OPERATOR_LOCK_CLUSTER:
+            if not lock or c["kind"] != "pip" or extra:
+                raise ValueError("L-10 requires its Decision 38 operator "
+                                 "lock, pip kind, and no extra pins")
+            data = (Path(path).parent / lock["file"]).read_bytes()
+            if sha256_bytes(data) != lock["sha256"]:
+                raise ValueError("L-10: operator lock hash drift")
+            if b"--hash=sha256:" not in data:
+                raise ValueError("L-10: operator lock carries no hashes; "
+                                 "--require-hashes could not pin it")
+        elif lock:
+            raise ValueError(f"{c['cluster']}: operator lock only for "
+                             "L-10 (Decision 38)")
     for key in ("base_image", "uv_image", "local_registry_image"):
         if not re.fullmatch(r"[^\s:]+:[^\s@]+@sha256:[0-9a-f]{64}",
                             manifest[key]) or ":latest@" in manifest[key]:
@@ -130,8 +177,8 @@ def load_manifest(path=MANIFEST):
     return manifest
 
 
-def image_repo(port, cluster):
-    return f"127.0.0.1:{port}/wave-la-fleet-{cluster.lower()}"
+def image_repo(port, cluster, wave="la"):
+    return f"127.0.0.1:{port}/wave-{wave}-fleet-{cluster.lower()}"
 
 
 def pin_by_digest(repo, repo_digests):
@@ -166,9 +213,11 @@ def main():
     global _total
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True)
+    parser.add_argument("--wave", choices=sorted(MANIFESTS), default="la")
     args = parser.parse_args()
     gate = Path(args.root)
-    manifest = load_manifest()
+    manifest_path = MANIFESTS[args.wave]
+    manifest = load_manifest(manifest_path, args.wave)
     clusters = manifest["clusters"]
     repos = sorted({c["repo"] for c in clusters})
     # preflight, clones, 6 builds, registry+pushes, 6 proofs, record
@@ -189,7 +238,8 @@ def main():
     gate.mkdir(parents=True)
     preflight = {"docker_server": docker.stdout.strip(), "free_bytes": free,
                  "harness_root": str(ROOT),
-                 "manifest_sha256": sha256_bytes(MANIFEST.read_bytes())}
+                 "manifest_sha256": sha256_bytes(manifest_path.read_bytes()),
+                 "wave": args.wave}
 
     sources = {}
     for repo in repos:
@@ -208,7 +258,7 @@ def main():
     port = free_port()
     local_id_probe = None
     for c in clusters:
-        name, spec = c["cluster"], grading_environment(c["repo"])
+        name, spec = c["cluster"], cluster_spec(c)
         row = rows[name] = {"cluster": name, "repo": c["repo"],
                             "base_commit": c["base_commit"],
                             "acceptance_command": spec["acceptance_command"],
@@ -230,19 +280,26 @@ def main():
                     f"pin {pin} hash mismatch or missing at base")
                 ok = False
                 continue
+            if c.get("operator_lock"):
+                continue  # base pin hash-checked above; lock installs
             out = "requirements.txt" if c["kind"] == "pip" else Path(pin).name
             (context / "pins" / out).write_bytes(shown.stdout)
         if not ok:
             continue
+        if c.get("operator_lock"):
+            (context / "pins" / "requirements.txt").write_bytes(
+                (manifest_path.parent
+                 / c["operator_lock"]["file"]).read_bytes())
+            row["operator_lock"] = c["operator_lock"]
         if c.get("extra_requirements"):
-            extra = (MANIFEST.parent
+            extra = (manifest_path.parent
                      / c["extra_requirements"]["file"]).read_bytes()
             req = context / "pins" / "requirements.txt"
             req.write_bytes(req.read_bytes().rstrip(b"\n") + b"\n" + extra)
             row["extra_requirements"] = c["extra_requirements"]
         dockerfile = ROOT / "tools" / "fleet_images" / f"Dockerfile.{c['kind']}"
         row["dockerfile_sha256"] = sha256_bytes(dockerfile.read_bytes())
-        tag = f"{image_repo(port, name)}:base-{c['base_commit'][:12]}"
+        tag = f"{image_repo(port, name, args.wave)}:base-{c['base_commit'][:12]}"
         result = heartbeat(f"docker build {name}", lambda: run(
             ["docker", "build", "--pull", "-f", str(dockerfile),
              "--build-arg", f"CLUSTER={name}",
@@ -260,7 +317,7 @@ def main():
         row.update(tag=tag, image_id=info["Id"], image_bytes=info.get("Size"))
         if local_id_probe is None:
             probe = run(["docker", "image", "inspect",
-                         f"{image_repo(port, name)}@{info['Id']}"], timeout=60)
+                         f"{image_repo(port, name, args.wave)}@{info['Id']}"], timeout=60)
             local_id_probe = {
                 "reference_shape": "name@sha256:<local image config id>",
                 "exit": probe.returncode,
@@ -301,7 +358,7 @@ def main():
                     continue
                 try:
                     row["sandbox_image"] = pin_by_digest(
-                        image_repo(port, c["cluster"]),
+                        image_repo(port, c["cluster"], args.wave),
                         inspect_image(row["tag"]).get("RepoDigests") or [])
                 except ValueError as exc:
                     row["failures"].append(str(exc))
@@ -367,7 +424,7 @@ def main():
                 command = row["acceptance_command"]
                 suite = heartbeat(
                     f"oracle smoke {name}",
-                    lambda: sandbox.execute(command, timeout=1800))
+                    lambda: sandbox.execute(command, timeout=3600))
                 full = (suite["stdout"] + suite["stderr"]).encode()
                 row["oracle_smoke"] = {
                     "patch": "empty", "command": command,
@@ -381,7 +438,9 @@ def main():
                         f"BLOCKER red/incomplete base oracle: acceptance "
                         f"exited {suite['exit_code']} (see output_tail)")
                 patch = sandbox.execute(
-                    "printf '\\nFLEET-PROOF-MARKER\\n' >> README.md && "
+                    "f=$(git ls-files README.md); "
+                    "[ -n \"$f\" ] || f=$(git ls-files '*.md' | head -1); "
+                    "printf '\\nFLEET-PROOF-MARKER\\n' >> \"$f\" && "
                     "git diff --binary", timeout=120)
                 row["patch_extraction"] = {
                     "exit": patch["exit_code"],
@@ -400,7 +459,8 @@ def main():
     progress("sealing record")
     for row in rows.values():
         failures += [f"{row['cluster']}: {f}" for f in row["failures"]]
-    record = {"kind": "wave-la-fleet-venue-gate", "model_calls": 0,
+    record = {"kind": f"wave-{args.wave}-fleet-venue-gate",
+              "wave": args.wave, "model_calls": 0,
               "preflight": preflight, "base_image": manifest["base_image"],
               "local_registry": {"port": port, "data": str(data),
                                  "image": manifest["local_registry_image"],
