@@ -18,6 +18,10 @@ RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends bash git jq ca-certificates curl procps ripgrep unzip \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /opt/fleet-venv /opt/fleet-venv
+# Empty for every cluster except L-10, whose Decision 39 minimal
+# dynamic_credentials stub (no credential machinery) lands in the
+# venv; the driver fail-closes which cluster may carry a stub.
+COPY stubs/ /opt/fleet-venv/lib/python3.12/site-packages/
 ENV PATH=/opt/fleet-venv/bin:$PATH VIRTUAL_ENV=/opt/fleet-venv PYTHONPATH=$PYTHONPATH_VALUE PIP_NO_INDEX=1
 # Debian /etc/profile resets PATH in login shells (bash -lc), dropping the
 # venv; profile.d runs after that reset (Decision 33).

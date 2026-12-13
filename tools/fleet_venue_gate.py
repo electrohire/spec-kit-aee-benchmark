@@ -170,6 +170,17 @@ def load_manifest(path=MANIFEST, wave="la"):
         elif lock:
             raise ValueError(f"{c['cluster']}: operator lock only for "
                              "L-10 (Decision 38)")
+        stub = c.get("image_stub")
+        if (c["cluster"], c["repo"]) == OPERATOR_LOCK_CLUSTER:
+            if not stub or stub.get("module") != "dynamic_credentials":
+                raise ValueError("L-10 requires its Decision 39 "
+                                 "dynamic_credentials stub")
+            data = (Path(path).parent / stub["file"]).read_bytes()
+            if sha256_bytes(data) != stub["sha256"]:
+                raise ValueError("L-10: image stub hash drift")
+        elif stub:
+            raise ValueError(f"{c['cluster']}: image stub only for "
+                             "L-10 (Decision 39)")
     for key in ("base_image", "uv_image", "local_registry_image"):
         if not re.fullmatch(r"[^\s:]+:[^\s@]+@sha256:[0-9a-f]{64}",
                             manifest[key]) or ":latest@" in manifest[key]:
@@ -269,6 +280,13 @@ def main():
             continue
         context = gate / "contexts" / name
         (context / "pins").mkdir(parents=True)
+        (context / "stubs").mkdir()
+        if c.get("image_stub"):
+            (context / "stubs"
+             / f"{c['image_stub']['module']}.py").write_bytes(
+                (manifest_path.parent
+                 / c["image_stub"]["file"]).read_bytes())
+            row["image_stub"] = c["image_stub"]
         ok = True
         for pin, expected in c["pin_files"].items():
             shown = subprocess.run(
