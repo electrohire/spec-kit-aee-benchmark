@@ -376,20 +376,15 @@ def _quote(value: str) -> str:
         .replace("$", "\\$").replace("\n", "\\n") + '"'
 
 
-def solver_dockerfile(upstream: str, config: dict) -> str:
-    """Prune in a stage, flatten to one layer, restore upstream config.
+def config_instructions(config: dict) -> list[str]:
+    """Metadata-only instructions restoring the upstream config.
 
-    Flattening is load-bearing: a plain RUN prune on top of the
-    upstream image leaves the future history in the lower layers of
-    the solver image itself, however clean the container filesystem
-    looks. COPY of the pruned filesystem into scratch carries only
-    what survived the prune."""
-    if not re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", upstream):
-        raise ValueError("upstream image must be digest-pinned")
-    lines = [f"FROM {upstream} AS pruned",
-             "COPY prune.sh /tmp/.swe-prune.sh",
-             "RUN /bin/sh /tmp/.swe-prune.sh && rm -f /tmp/.swe-prune.sh",
-             "FROM scratch", "COPY --from=pruned / /"]
+    Applied with ``docker import --change``, never in a Dockerfile:
+    rerun3 (run 49037534507) produced 2 layers from a Dockerfile
+    ``COPY --from=pruned / /`` plus WORKDIR (which creates a layer), so the
+    required single layer was not certified. Import --change supports
+    exactly these metadata instructions and adds no layer."""
+    lines = []
     for entry in config.get("Env") or []:
         key, _, value = entry.partition("=")
         lines.append(f"ENV {_quote(key)}={_quote(value)}")
@@ -409,7 +404,34 @@ def solver_dockerfile(upstream: str, config: dict) -> str:
     for name in ("Entrypoint", "Cmd"):
         if isinstance(config.get(name), list) and config[name]:
             lines.append(f"{name.upper()} {json.dumps(config[name])}")
-    return "\n".join(lines) + "\n"
+    return lines
+
+
+def solver_dockerfile(upstream: str, config: dict | None = None) -> str:
+    """Prune stage only; flattening happens by export/import.
+
+    Flattening is load-bearing: a plain RUN prune on top of the
+    upstream image leaves the future history in the lower layers of
+    the solver image itself, however clean the container filesystem
+    looks. ``docker export`` of this pruned stage carries only what
+    survived the prune, and ``docker import`` makes exactly one
+    layer with no parent -- unlike the rerun3 Dockerfile route,
+    which yielded two layers. Config is restored as import
+    metadata (see config_instructions), so it is not used here."""
+    if not re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", upstream):
+        raise ValueError("upstream image must be digest-pinned")
+    return "\n".join([f"FROM {upstream} AS pruned",
+                      "COPY prune.sh /tmp/.swe-prune.sh",
+                      "RUN /bin/sh /tmp/.swe-prune.sh && "
+                      "rm -f /tmp/.swe-prune.sh"]) + "\n"
+
+
+def import_argv(tar, tag: str, config: dict) -> list[str]:
+    """One-layer, parentless solver image with upstream config."""
+    argv = ["docker", "import"]
+    for instruction in config_instructions(config):
+        argv += ["--change", instruction]
+    return argv + [str(tar), tag]
 
 
 SMOKE_MARKER = "# benchmark-oracle-smoke: no functional change"
@@ -648,9 +670,10 @@ def main() -> int:
                 dockerfile.encode()).hexdigest()
             repo_name = f"127.0.0.1:{port}/wave-la-swe-{instance.lower()}"
             solver_tags[instance] = f"{repo_name}:pruned-{base[:12]}"
+            stage = f"wave-la-swe-stage-{instance.lower()}:pruned-{base[:12]}"
             built = heartbeat(f"docker build {instance}", lambda r=row: run(
                 ["docker", "build", "--no-cache", "--progress=plain",
-                 "-t", solver_tags[r["instance_id"]],
+                 "-t", stage,
                  str(root / "contexts" / r["instance_id"])], timeout=3600))
             output = built.stdout + built.stderr
             if built.returncode:
@@ -661,14 +684,35 @@ def main() -> int:
             if not found:
                 raise RuntimeError(f"{instance} build did not record the "
                                    "prune base source")
+            # Export/import: exactly one layer, no parent, so no lower
+            # layer can carry future history. Tar and stage are removed.
+            container = checked(
+                ["docker", "create", "--network=none",
+                 "--entrypoint=/bin/true", stage], timeout=300).strip()
+            tar = root / f"{instance}-pruned.tar"
+            try:
+                heartbeat(f"docker export {instance}", lambda: checked(
+                    ["docker", "export", "-o", tar, container], timeout=3600))
+            finally:
+                run(["docker", "rm", "-f", container], timeout=300)
+            try:
+                heartbeat(f"docker import {instance}", lambda: checked(
+                    import_argv(tar, solver_tags[instance],
+                                configs[instance]), timeout=3600))
+            finally:
+                tar.unlink(missing_ok=True)
+            run(["docker", "image", "rm", stage], timeout=600)
+            row["flatten_route"] = "docker export/import --change"
             inspect = json.loads(checked(
                 ["docker", "image", "inspect", solver_tags[instance]],
                 timeout=120))[0]
             row["solver_tag"] = solver_tags[instance]
             row["solver_image_id"] = inspect.get("Id")
             row["solver_image_bytes"] = inspect.get("Size")
-            row["solver_layers"] = len(
+            row["solver_layer_digests"] = (
                 (inspect.get("RootFS") or {}).get("Layers") or [])
+            row["solver_layers"] = len(row["solver_layer_digests"])
+            row["solver_parent"] = inspect.get("Parent") or None
             config = inspect.get("Config") or {}
             as_dict = lambda env: dict(  # noqa: E731
                 e.split("=", 1) if "=" in e else (e, "")
@@ -679,14 +723,16 @@ def main() -> int:
                 "cmd": config.get("Cmd") == configs[instance].get("Cmd"),
                 "entrypoint": config.get("Entrypoint")
                 == configs[instance].get("Entrypoint"),
-                "workdir": config.get("WorkingDir"),
-                "user": config.get("User")}
-            if row["solver_layers"] != 1 or not all(
-                    row["config_preserved"][k]
-                    for k in ("env", "cmd", "entrypoint")):
+                "workdir": (config.get("WorkingDir") or "").rstrip("/")
+                == (configs[instance].get("WorkingDir") or "").rstrip("/"),
+                "user": (config.get("User") or "")
+                == (configs[instance].get("User") or "")}
+            if row["solver_layers"] != 1 or row["solver_parent"] \
+                    or not all(row["config_preserved"].values()):
                 result["failures"].append(
                     f"{instance} solver image not a config-preserving "
                     f"single layer: layers={row['solver_layers']} "
+                    f"parent={row['solver_parent']} "
                     f"config={row['config_preserved']}")
 
         progress("loopback registry: push solvers, mint digests, remove it")
