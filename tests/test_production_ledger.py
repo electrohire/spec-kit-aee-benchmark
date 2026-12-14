@@ -12,7 +12,8 @@ import pytest
 from benchmark_runner.production_ledger import (
     HardStop, LedgerError, ProductionLedger, build_blinded_bundle,
     capture_audit, delete_bundle, independent_denominator, normalize_diff,
-    decision_23_allocation, decision_26_allocation, preserve_attempt, validate_allocation_config,
+    decision_23_allocation, decision_26_allocation, preserve_attempt,
+    reconcile_scheduled_capture, validate_allocation_config,
     verify_preserved)
 from benchmark_runner.store import Store
 from benchmark_runner.tripwires import behavior_for, classify_halt
@@ -464,6 +465,67 @@ def test_capture_never_the_hooks_own_count():
     assert audit["duplicate_denominator_ids"] == 1
     assert audit["duplicate_captured_ids"] == 1
     assert audit["denominator"] == 2
+
+
+
+# -- Decision 43 scheduled denominator ---------------------------------------
+
+def _wave(n=40):
+    schedule = [{"attempt_id": f"a-{i}"} for i in range(n)]
+    return {"wave_id": "L-A", "schedule": schedule,
+            "config": {"purpose": "scored_comparison",
+                       "schedule_entries": list(schedule)}}
+
+
+def _events(n=40, status="completed"):
+    return [{"attempt_id": f"a-{i}", "status": s}
+            for i in range(n) for s in ("started", status)]
+
+
+def test_decision43_denominator_is_the_frozen_schedule():
+    audit = reconcile_scheduled_capture(_wave(), _events())
+    assert audit["denominator"] == 40 and audit["captured"] == 40
+    assert audit["complete"] is True and audit["halt"] is False
+    # Hooks reporting fewer attempts cannot shrink the denominator.
+    audit = reconcile_scheduled_capture(_wave(), _events(10))
+    assert audit["denominator"] == 40 and audit["captured"] == 10
+    assert audit["verdict"] == "UNMEASURED (instrumentation)"
+
+
+def test_decision43_planted_missing_record_halts():
+    events = [e for e in _events()
+              if not (e["attempt_id"] == "a-39" and e["status"] == "completed")]
+    audit = reconcile_scheduled_capture(_wave(), events)
+    assert audit["missing"] == ["a-39"] and audit["unfiled_started"] == ["a-39"]
+    assert audit["halt"] is True and audit["complete"] is False
+    assert audit["verdict"].startswith("HALT")
+
+
+def test_decision43_model_limited_smokes_and_anomalies():
+    events = _events(39) + [
+        {"attempt_id": "a-39", "status": "started"},
+        {"attempt_id": "a-39", "status": "limit", "patch": "x"},
+        {"attempt_id": "smoke-1", "status": "started"},
+        {"attempt_id": "smoke-1", "status": "completed"}]
+    audit = reconcile_scheduled_capture(_wave(), events, smoke_ids=["smoke-1"])
+    assert audit["complete"] is True and audit["model_limited"] == ["a-39"]
+    row = audit["attempts"][-1]
+    assert row["terminal"] is True and row["acceptance"] == "not_accepted"
+    assert audit["smokes_separate"] == ["smoke-1"] and audit["denominator"] == 40
+    # Unnamed extra, duplicate terminal, and skipped never pass silently.
+    audit = reconcile_scheduled_capture(
+        _wave(3), _events(2) + [{"attempt_id": "a-0", "status": "limit"},
+                                {"attempt_id": "a-2", "status": "skipped"},
+                                {"attempt_id": "ghost", "status": "completed"}])
+    assert audit["unexpected"] == ["ghost"] and audit["anomalies"] == ["a-0"]
+    assert "a-2" in audit["missing"] and audit["complete"] is False
+    with pytest.raises(LedgerError, match="also a scheduled"):
+        reconcile_scheduled_capture(_wave(), [], smoke_ids=["a-0"])
+    with pytest.raises(LedgerError, match="disagree"):
+        bad = _wave(2); bad["config"]["schedule_entries"] = bad["schedule"][:1]
+        reconcile_scheduled_capture(bad, [])
+    with pytest.raises(LedgerError, match="non-empty"):
+        reconcile_scheduled_capture({"schedule": []}, [])
 
 
 # -- Decision 23 (2026-12-12 14:26 ET) --------------------------------------

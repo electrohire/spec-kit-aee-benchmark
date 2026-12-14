@@ -71,11 +71,11 @@ affected verdicts are UNMEASURED (instrumentation). Leg 3 noted that
 contamination rules keep each arm on its own frozen copy with nothing
 merged to a shared trunk. This module implements the registered
 arithmetic and the registered source restriction, and takes the
-independent event set from the caller; which mechanically defined
-set (for example one tagged delivery commit per terminal attempt
-plus the schedule) stands as the production denominator, and how
-unfiled/model-limited attempts count, remain rulings to record
-before outcomes are seen -- not defaults invented here.
+independent event set from the caller. Owner Decision 43
+(2026-12-13) then ruled the production denominator before outcomes:
+all scheduled scored attempts in the frozen wave, model-limited
+terminal and not accepted, an unfiled started attempt missing and
+halting, smokes separate -- :func:`reconcile_scheduled_capture`.
 """
 from __future__ import annotations
 
@@ -1024,6 +1024,112 @@ def capture_audit(denominator_ids, captured_ids, *, denominator_source):
     }
 
 
+DECISION_43_RULING_ID = "owner-decision-43-2026-12-13"
+#: Attempt statuses that file a terminal record. ``skipped`` never
+#: started and ``started`` never filed; neither is captured.
+TERMINAL_ATTEMPT_STATUSES = ("completed", "limit", "error", "cancelled",
+                             "infrastructure_failure")
+
+
+def reconcile_scheduled_capture(freeze, attempt_events, *, smoke_ids=()):
+    """Decision 43 capture reconciliation, independent of the hooks.
+
+    The denominator is every scored attempt scheduled in the frozen
+    wave -- read from the freeze's own schedule, never from the
+    attempt events being audited, so missing work cannot shrink it.
+    A model-limited attempt (status ``limit``) is terminal and not
+    accepted. A started attempt with no terminal record is unfiled,
+    counts missing, and halts. Smokes are separate: caller-named
+    smoke ids are reported beside the audit, never in it, and a
+    smoke id that is also scheduled is a refusal. Completed means
+    captured only; acceptance is grading's to decide, not capture's.
+    This is machinery and fixture proof only -- it does not verify
+    the production gate, which needs a real wave's records.
+    """
+    if not isinstance(freeze, dict) or not isinstance(freeze.get("schedule"), list) \
+            or not freeze["schedule"]:
+        raise LedgerError("freeze must carry a non-empty scheduled wave")
+    config = freeze.get("config") or {}
+    if config.get("purpose") not in (None, "scored_comparison"):
+        raise LedgerError("capture denominator is a scored wave, not a smoke")
+    scheduled = []
+    for entry in freeze["schedule"]:
+        if not isinstance(entry, dict):
+            raise LedgerError("schedule entries must be mappings")
+        scheduled.append(_name(entry.get("attempt_id"), "scheduled attempt_id"))
+    if len(scheduled) != len(set(scheduled)):
+        raise LedgerError("frozen schedule duplicates an attempt_id")
+    entries = config.get("schedule_entries")
+    if entries is not None and [e.get("attempt_id") for e in entries] != scheduled:
+        raise LedgerError("config schedule_entries disagree with the freeze schedule")
+    smokes = [_name(s, "smoke_id") for s in smoke_ids]
+    if set(smokes) & set(scheduled):
+        raise LedgerError("a smoke id is also a scheduled scored attempt")
+
+    by_id = {}
+    for event in attempt_events:
+        if not isinstance(event, dict):
+            raise LedgerError("attempt events must be mappings")
+        attempt_id = _name(event.get("attempt_id"), "attempt event id")
+        status = _name(event.get("status"), "attempt event status")
+        by_id.setdefault(attempt_id, []).append(status)
+
+    rows, captured = [], []
+    for attempt_id in scheduled:
+        statuses = by_id.get(attempt_id, [])
+        terminal = [s for s in statuses if s in TERMINAL_ATTEMPT_STATUSES]
+        started = "started" in statuses
+        if len(terminal) > 1:
+            state = "duplicate_terminal"
+        elif terminal:
+            state = terminal[0]
+            captured.append(attempt_id)
+        elif started:
+            state = "unfiled_started"
+        elif statuses:
+            state = statuses[-1]          # e.g. skipped: never captured
+        else:
+            state = "not_started"
+        rows.append({
+            "attempt_id": attempt_id, "state": state, "started": started,
+            "terminal": len(terminal) == 1,
+            "model_limited": state == "limit",
+            "acceptance": ("not_accepted" if state == "limit"
+                           else "grading_decides" if state == "completed"
+                           else None),
+            "terminal_without_started": bool(terminal) and not started,
+        })
+    unfiled = [r["attempt_id"] for r in rows if r["state"] == "unfiled_started"]
+    missing = [r["attempt_id"] for r in rows if r["attempt_id"] not in captured]
+    unexpected = sorted(set(by_id) - set(scheduled) - set(smokes))
+    anomalies = [r["attempt_id"] for r in rows
+                 if r["state"] == "duplicate_terminal" or r["terminal_without_started"]]
+    completeness = len(captured) / len(scheduled)
+    discrepancy = (len(missing) + len(unexpected)) / len(scheduled)
+    return {
+        "ruling_id": DECISION_43_RULING_ID,
+        "denominator_source": "frozen_wave_schedule",
+        "wave_id": freeze.get("wave_id"),
+        "denominator": len(scheduled),
+        "captured": len(captured),
+        "model_limited": [r["attempt_id"] for r in rows if r["model_limited"]],
+        "missing": missing,
+        "unfiled_started": unfiled,
+        "unexpected": unexpected,
+        "anomalies": anomalies,
+        "smokes_separate": sorted(set(smokes) & set(by_id)),
+        "completeness": completeness,
+        "discrepancy": discrepancy,
+        "investigate": discrepancy > 0.02,
+        "halt": bool(unfiled),
+        "complete": not (missing or unexpected or anomalies),
+        "verdict": ("HALT (unfiled started attempt)" if unfiled
+                    else "UNMEASURED (instrumentation)" if completeness < 0.95
+                    else "capture bar met"),
+        "attempts": rows,
+    }
+
+
 __all__ = [
     "DECISION_23_RULING_ID", "DENOMINATOR_SOURCES", "EXTRA_KINDS",
     "HardStop", "LedgerError", "PROBE_SUBCAP_TOKENS", "SEED_TOKENS",
@@ -1032,6 +1138,8 @@ __all__ = [
     "DECISION_26_RULING_ID", "build_blinded_bundle", "capture_audit",
     "decision_23_allocation", "decision_26_allocation",
     "delete_bundle",
+    "DECISION_43_RULING_ID", "TERMINAL_ATTEMPT_STATUSES",
     "independent_denominator", "normalize_diff", "preserve_attempt",
+    "reconcile_scheduled_capture",
     "validate_allocation_config", "verify_preserved",
 ]
