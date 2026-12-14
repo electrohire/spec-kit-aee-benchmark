@@ -516,26 +516,36 @@ class ProductionLedger:
                          extras_reserve_tokens=0):
         """Check a whole enrollment plan; raise, never shrink it.
 
-        ``attempt_count`` attempts at the full ceiling, plus any
-        extras reserve the caller rules for the wave, must fit the
-        wave, its tranche, and the program cap on top of what is
-        already committed. Returns the plan arithmetic on a fit;
-        raises :class:`HardStop` naming the shortfall otherwise. No
-        reduced count is ever returned.
+        Scored attempts draw the wave, its tranche, and the program.
+        The extras reserve draws the ruled ``extras_allocation`` with
+        no wave named (Decision 47): program-only smoke therefore
+        counts against the program cap only, never the wave or
+        Tranche 2.  Scopes are summed before checking, so scored plus
+        extras cannot jointly breach the program cap.  Returns the
+        arithmetic on a fit; raises :class:`HardStop` otherwise.
         """
         if wave not in self.config["wave_caps"]:
             raise LedgerError(f"unknown wave {wave!r}")
         _tokens(attempt_count, "attempt_count", positive=True)
         _tokens(ceiling_tokens, "ceiling_tokens", positive=True)
         _tokens(extras_reserve_tokens, "extras_reserve_tokens")
-        planned = attempt_count * ceiling_tokens + extras_reserve_tokens
-        breach = self._breach(wave, self.config["wave_tranche"][wave], planned)
-        if breach:
-            raise breach
+        scored = attempt_count * ceiling_tokens
+        planned = {}
+        for scope, cap in self._scopes(wave, self.config["wave_tranche"][wave]):
+            planned[scope] = [cap, scored]
+        for scope, cap in self._scopes(None, self.config["extras_allocation"]):
+            planned.setdefault(scope, [cap, 0])[1] += extras_reserve_tokens
+        for scope, (cap, tokens) in planned.items():
+            committed = self.committed(scope)
+            if committed + tokens > cap:
+                raise HardStop(scope, cap, committed, tokens)
         return {"wave": wave, "attempt_count": attempt_count,
                 "ceiling_tokens": ceiling_tokens,
                 "extras_reserve_tokens": extras_reserve_tokens,
-                "planned_tokens": planned}
+                "extras_allocation": self.config["extras_allocation"],
+                "scored_tokens": scored,
+                "planned_tokens": scored + extras_reserve_tokens,
+                "planned_by_scope": {k: v[1] for k, v in planned.items()}}
 
     def reserve_attempt(self, attempt_id, wave, ceiling_tokens, *,
                         tripwire_store=None, identity=None):

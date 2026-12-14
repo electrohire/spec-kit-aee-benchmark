@@ -622,3 +622,18 @@ def test_decision_26_unmeasured_and_opening_charges_fail_closed():
     cfg = decision_26_allocation(); cfg["opening_charges"][0]["allocation"] = "tranche2"
     with pytest.raises(LedgerError, match="match its tranche"):
         ProductionLedger(cfg)
+
+
+def test_decision_47_plan_extras_program_only():
+    ledger = ProductionLedger(decision_26_allocation())
+    for i in range(40):
+        ledger.reserve_attempt(f"la-{i}", "L-A", 250_000)
+    plan = ledger.ensure_plan_fits("L-B", 48, 250_000,
+                                   extras_reserve_tokens=300_000)
+    assert plan["planned_by_scope"] == {
+        "wave:L-B": 12_000_000, "tranche2": 12_000_000,
+        "program": 12_300_000}
+    with pytest.raises(HardStop) as stop:
+        ledger.ensure_plan_fits("L-B", 48, 250_000,
+                                extras_reserve_tokens=14_389_828)
+    assert stop.value.scope == "program"

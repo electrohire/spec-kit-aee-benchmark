@@ -519,6 +519,9 @@ def run_smoke_manifest(
         raise DriverError(
             "a production smoke is one separately frozen "
             "development_smoke attempt")
+    if cfg.get("production") is True and cfg.get("production_smoke_id") != smoke_id:
+        raise DriverError("production smoke manifest production_smoke_id "
+                          "must name the driver reservation exactly")
     cap = cfg.get("token_cap")
     if type(cap) is not int or cap <= 0:
         raise DriverError("smoke manifest requires a positive integer token_cap")
