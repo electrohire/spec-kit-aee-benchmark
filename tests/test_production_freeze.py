@@ -368,3 +368,45 @@ def test_fleet_image_is_a_named_gap_and_serve_record_required():
         build_campaign_script(
             build_production_freeze(spec()), freeze_path="/a/f.json",
             store_path="/a/store", harness_root="/a/h")
+
+
+def test_pre_gpu_candidate_is_never_eligible():
+    from benchmark_runner.production_freeze import (
+        GPU_GATES, build_pre_gpu_freeze_candidate)
+    from benchmark_runner.production_ledger import decision_26_allocation
+    candidate_spec = spec()
+    candidate_spec["runner_config"]["production_ledger_allocation"] = \
+        decision_26_allocation()
+    for name in GPU_GATES:
+        candidate_spec["gates"][name] = {"verified": False,
+                                         "evidence_sha256": None}
+    candidate_spec["decisions"] = ["Decision 26 ledger", "Decision 30 images"]
+    candidate = build_pre_gpu_freeze_candidate(candidate_spec)
+    assert candidate["production_eligible"] is False
+    assert candidate["freeze"]["production_eligible"] is False
+    assert candidate["production_gaps"] == [
+        "gate_not_verified:real_smoke",
+        "gate_not_verified:fingerprint_parallel_1"]
+    assert candidate["ledger_opening_recorded_tokens"] == 4_610_173
+    assert candidate["overhead_measurement"] == "UNMEASURED"
+    assert candidate["candidate_sha256"] == sha(canonical(
+        {k: v for k, v in candidate.items() if k != "candidate_sha256"}))
+    script = build_campaign_script(
+        candidate["freeze"], freeze_path="/a/f.json", store_path="/a/store",
+        harness_root="/a/h")
+    assert "production ineligible" in script and "exit 2" in script
+    # Claimed GPU proof, a different ledger, or missing inputs refuse.
+    claimed = copy.deepcopy(candidate_spec)
+    claimed["gates"]["real_smoke"] = {"verified": True,
+                                      "evidence_sha256": DIGEST}
+    with pytest.raises(ProductionFreezeError, match="cannot carry"):
+        build_pre_gpu_freeze_candidate(claimed)
+    wrong_ledger = copy.deepcopy(candidate_spec)
+    wrong_ledger["runner_config"]["production_ledger_allocation"][
+        "probe"]["tokens"] = 0
+    with pytest.raises(ProductionFreezeError, match="Decision 26"):
+        build_pre_gpu_freeze_candidate(wrong_ledger)
+    missing = copy.deepcopy(candidate_spec)
+    del missing["runner_config"]["production_ledger_root"]
+    with pytest.raises(ProductionFreezeError, match="non-gate inputs"):
+        build_pre_gpu_freeze_candidate(missing)
