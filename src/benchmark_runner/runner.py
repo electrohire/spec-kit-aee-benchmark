@@ -1997,9 +1997,14 @@ def _production_context(manifest):
                 raise ValueError(f"production allocation.{field} must be a "
                                  "nonnegative integer")
             priors[scope] = max(priors.get(scope, 0), summary[field])
+    smoke = cfg.get("purpose") == "development_smoke"
+    smoke_id = cfg.get("production_smoke_id") if smoke else None
+    if smoke and (not isinstance(smoke_id, str) or not smoke_id.strip()):
+        raise ValueError("production smoke requires production_smoke_id: "
+                         "the driver-reserved extra it spends under")
     return {"wave": wave, "allocation": allocation, "priors": priors,
             "ledger_root": ledger_root, "ceiling": ceiling, "ledger": None,
-            "preservation_roots": roots}
+            "preservation_roots": roots, "smoke": smoke, "smoke_id": smoke_id}
 
 
 def _open_production_ledger(production):
@@ -2016,6 +2021,14 @@ def _open_production_ledger(production):
                 f"{ledger.committed(scope)} is below the freeze's prior "
                 f"charges {prior}; the persistent ledger was not seeded "
                 "with the recorded prior spend")
+    if production.get("smoke"):
+        entry = {e["id"]: e for e in ledger.entries()}.get(production["smoke_id"])
+        if entry is None or entry["kind"] != "smoke" or entry["status"] != "reserved" \
+                or entry["ceiling_tokens"] < production["ceiling"]:
+            raise ValueError(
+                "production smoke has no active driver reservation covering "
+                "its token cap; the runner never reserves a smoke as a "
+                "scored attempt or spends unledgered")
     production["ledger"] = ledger
     return ledger
 
@@ -2211,7 +2224,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                                           "timestamp": utc()})
                 record_tripwire(store, identity, "skipped",
                                 "pre-skipped: diagnostic evidence not recorded; no inference issued")
-                if production is not None:
+                if production is not None and not production["smoke"]:
                     _capture_production_attempt(
                         production, store, manifest, entry,
                         tasks[entry["task_id"]],
@@ -2237,7 +2250,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                                            "behavior": "skip_and_continue",
                                            "behavior_changed": False,
                                            "timestamp": utc()})
-                if production is not None:
+                if production is not None and not production["smoke"]:
                     _capture_production_attempt(
                         production, store, manifest, entry,
                         tasks[entry["task_id"]],
@@ -2269,7 +2282,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                     continue
             if before_attempt is not None:
                 before_attempt(entry)
-            if production is not None:
+            if production is not None and not production["smoke"]:
                 # Full ceiling reserved before the started event and
                 # any provider: a HardStop records its tripwire and
                 # propagates, so nothing is admitted past a cap.
@@ -2318,7 +2331,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                             status, reason = "limit", phase_exhaustion_reason(
                                 result["phase_exhausted"])
                     finally:
-                        if production is not None:
+                        if production is not None and not production["smoke"]:
                             # The exact attempt tree exists only here,
                             # before teardown.  A failure is named in
                             # the capture manifest and halts the
@@ -2351,7 +2364,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                 status, reason = "error", error_reason(e)
             store.append("attempts", {**identity, **result, "status": status, "reason": reason,
                                       "timestamp": utc(), "duration_seconds": time.monotonic()-tick})
-            if production is not None:
+            if production is not None and not production["smoke"]:
                 _settle_production(production, store, identity, status,
                                    provider_created)
             # Stop policy (2026-10-21, PC-8): the halt is classified
@@ -2369,7 +2382,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                     and event["halt_class"] == "premise_equipment"
                     and transport_halt(store, identity, reason)):
                 capture_transport_bundle(store, identity, cfg, reason)
-            if production is not None:
+            if production is not None and not production["smoke"]:
                 _capture_production_attempt(
                     production, store, manifest, entry,
                     tasks[entry["task_id"]],

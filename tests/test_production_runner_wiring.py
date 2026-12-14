@@ -270,3 +270,27 @@ def test_fresh_ledger_under_recorded_prior_charges_refuses(tmp_path, monkeypatch
         runner.run(tmp_path, m, tmp_path / "store")
     assert seen["providers"] == 0
     assert list(Store(tmp_path / "store").events("attempts")) == []
+
+
+def test_production_smoke_spends_only_driver_extra(tmp_path, monkeypatch):
+    def execute(root, task, arm, provider, sandbox, store, identity, cfg, manifest=None):
+        call(store, identity, 100, 50)
+        return {"patch": "artifact"}
+    wire(monkeypatch, execute=execute)
+    m = manifest(tmp_path)
+    m["config"].update(purpose="development_smoke", token_cap=150_000,
+                       production_smoke_id="smoke-L-A-fleet")
+    m["config"]["production_ledger_allocation"]["extras_allocation"] = "program_only"
+    with pytest.raises(ValueError, match="no active driver reservation"):
+        runner.run(tmp_path, m, tmp_path / "unreserved", smoke=True)
+    ledger = ProductionLedger(m["config"]["production_ledger_allocation"],
+                              root=str(tmp_path / "ledger"))
+    ledger.reserve_extra("smoke-L-A-fleet", "smoke", 150_000)
+    attempts = runner.run(tmp_path, m, tmp_path / "store", smoke=True)
+    assert attempts[-1]["status"] == "completed"
+    entries = {e["id"]: e for e in ProductionLedger(
+        m["config"]["production_ledger_allocation"],
+        root=str(tmp_path / "ledger")).entries()}
+    assert ATTEMPT not in entries  # never a scored reservation
+    assert entries["smoke-L-A-fleet"]["status"] == "reserved"  # driver settles
+    assert entries["smoke-L-A-fleet"]["allocation"] == "program_only"

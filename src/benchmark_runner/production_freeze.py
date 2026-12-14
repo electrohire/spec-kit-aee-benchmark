@@ -27,9 +27,12 @@ from typing import Any
 from .arms import ALL_ARMS, LETTER_ARMS, verifier_provenance_of
 from .experiment import ordered_schedule
 from .fleet import validate_fleet_task
-from .production_ledger import (LedgerError, decision_26_allocation,
+from .preflight import PAIR_D_RECIPE
+from .production_ledger import (PROGRAM_ONLY, LedgerError,
+                                decision_26_allocation,
                                 validate_allocation_config)
 from .production_staging import registered_roots
+from .serving import LOOPBACK_LOCAL_BASE_URL
 from .store import canonical, sha
 
 
@@ -98,6 +101,8 @@ REQUIRED_GATES = (
 # model inside a granted window.  A pre-GPU candidate carries them
 # unverified by construction and can therefore never be eligible.
 GPU_GATES = ("real_smoke", "fingerprint_parallel_1")
+SMOKE_TOKEN_CAP = 150_000
+SMOKE_WAVE_TOKENS = 300_000
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -320,7 +325,127 @@ def _orders(spec: dict[str, Any], clusters: list[dict[str, Any]],
     return result
 
 
-def _caps_and_allocation(spec: dict[str, Any], attempts: int) -> tuple[dict, dict, int]:
+def decision_47_smoke_plan(clusters: list[dict[str, Any]], *,
+                           throwaways: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Decision 47 dual smoke descriptors for one Study L wave.
+
+    A caller may supply a shape-identical throwaway descriptor for
+    ``fleet_repo`` and/or ``swe_bench`` (target_id, task_text_sha256,
+    digest-pinned image).  Without one, the first scored cluster of
+    that kind by position is named as disclosed scored reuse; reuse
+    is never disguised as a throwaway.  Descriptors only: separately
+    frozen smoke manifests/stores are venue assembly, and no task
+    text or hidden material is copied here.
+    """
+    throwaways = throwaways or {}
+    plan = []
+    for kind in ("fleet_repo", "swe_bench"):
+        if kind in throwaways:
+            target = {"basis": "throwaway", **copy.deepcopy(
+                _mapping(throwaways[kind], f"throwaways.{kind}"))}
+        else:
+            choices = sorted((c for c in clusters if c.get("task_kind") == kind),
+                             key=lambda c: c["position"])
+            if not choices:
+                _fail(f"Decision 47 smoke plan needs a {kind} target")
+            cluster = choices[0]
+            target = {
+                "basis": "scored_reuse", "cluster_id": cluster["cluster_id"],
+                "task_text_sha256": cluster["task_text_sha256"],
+                "disclosure": ("no shape-identical throwaway was supplied as "
+                               "freezable; this scored task is reused for the "
+                               "development smoke and disclosed as such")}
+        plan.append({"task_kind": kind, "arm": "spec_kit_aee",
+                     "purpose": "development_smoke",
+                     "token_cap": SMOKE_TOKEN_CAP, "timeout_seconds": 4500,
+                     "target": target})
+    return plan
+
+
+def decision_49_runner_config(wave_id: str) -> dict[str, Any]:
+    """L-0 runner config carried unchanged to L-A/L-B (Decision 49).
+
+    Per-wave budget text only; it grants no window and passes no G3.
+    """
+    if wave_id not in ("L-A", "L-B"):
+        _fail("Decision 49 runner config is Study L L-A/L-B only")
+    scored = {"L-A": 10_000_000, "L-B": 12_000_000}[wave_id]
+    recipe = PAIR_D_RECIPE
+    return {
+        "provider_backend": "local", "model": recipe["alias"],
+        "local_base_url": LOOPBACK_LOCAL_BASE_URL,
+        "context": recipe["context_size"],
+        "max_input_tokens": recipe["max_input_tokens"],
+        "max_output_tokens": recipe["max_output_tokens"],
+        "timeout_seconds": 7200, "max_calls": 120,
+        "max_recovery_rounds": 2, "global_cap_usd": 100,
+        "attempt_cap_usd": 25, "price_snapshot_id": "local-inference",
+        "price_source": (
+            "Local inference on the runner host (llama.cpp serving the "
+            "Pair D recipe at http://127.0.0.1:8080/v1); zero marginal "
+            "API cost; LocalProvider settles every call at $0 "
+            "(cost_basis local_inference). Dollar caps are the harness "
+            "Budget guard only; the binding caps are the native-token caps."),
+        "prices": {"input": 0.0, "cached_input": 0.0, "output": 0.0},
+        "currency": "USD", "service_tier": "local",
+        "budget_authorization": (
+            f"Study L Wave {wave_id}: scored all-ceiling {scored:,} native "
+            "tokens in Tranche 2 (22,000,000, Decision 4), per-deliverable "
+            "ceiling 250,000, dual development smokes 300,000 program-only "
+            "(Decision 47), Decision 26 ledger with overhead U UNMEASURED, "
+            "automated endpoints now (Decision 19), production only with "
+            "every pre-spend gate first (Decision 22). This text grants no "
+            "window and passes no G3. Local API spend $0."),
+        "transport": {"min_request_gap_seconds": 1.0, "max_http_attempts": 6,
+                      "base_backoff_seconds": 2.0, "max_backoff_seconds": 120.0,
+                      "max_total_backoff_seconds": 300.0},
+        "production_ledger_allocation": decision_26_allocation(),
+        "production_ledger_root": registered_roots(wave_id)["ledger_root"],
+    }
+
+
+def _validate_smokes(allocation, clusters):
+    smokes = allocation.get("smokes")
+    if smokes is None:
+        return
+    if not isinstance(smokes, list) or len(smokes) != 2:
+        _fail("spec.allocation.smokes must be the dual fleet+SWE smoke plan")
+    if [s.get("task_kind") if isinstance(s, dict) else None for s in smokes] != [
+            "fleet_repo", "swe_bench"]:
+        _fail("spec.allocation.smokes must name fleet_repo then swe_bench")
+    by_id = {c["cluster_id"]: c for c in clusters}
+    for smoke in smokes:
+        where = f"spec.allocation.smokes.{smoke['task_kind']}"
+        if smoke.get("arm") != "spec_kit_aee" or smoke.get("purpose") != "development_smoke" \
+                or smoke.get("token_cap") != SMOKE_TOKEN_CAP \
+                or smoke.get("timeout_seconds") != 4500:
+            _fail(f"{where} must be spec_kit_aee development_smoke, "
+                  "150,000 tokens, 4,500-second backstop")
+        target = _mapping(smoke.get("target"), f"{where}.target")
+        if target.get("basis") == "scored_reuse":
+            cluster = by_id.get(target.get("cluster_id"))
+            if cluster is None or cluster["task_kind"] != smoke["task_kind"] \
+                    or target.get("task_text_sha256") != cluster["task_text_sha256"]:
+                _fail(f"{where}.target scored reuse does not match a scored cluster")
+            _text(target.get("disclosure"), f"{where}.target.disclosure")
+        elif target.get("basis") == "throwaway":
+            _text(target.get("target_id"), f"{where}.target.target_id")
+            if target["target_id"] in by_id:
+                _fail(f"{where}.target throwaway is in the scored bank")
+            _sha256(target.get("task_text_sha256"), f"{where}.target.task_text_sha256")
+            image = _text(target.get("image"), f"{where}.target.image")
+            if not _IMAGE.fullmatch(image) or ":latest@" in image:
+                _fail(f"{where}.target.image must be digest-pinned")
+            if target.get("shape_identical") is not True:
+                _fail(f"{where}.target throwaway must state shape_identical")
+        else:
+            _fail(f"{where}.target.basis must be throwaway or scored_reuse")
+    if allocation["extras_allocation_tokens"] != SMOKE_WAVE_TOKENS:
+        _fail("dual smoke extras must be exactly 300,000 program tokens")
+
+
+def _caps_and_allocation(spec: dict[str, Any], attempts: int, wave_id: str,
+                         clusters: list[dict[str, Any]]) -> tuple[dict, dict, int]:
     caps = _mapping(spec.get("caps"), "spec.caps")
     _required(caps, ("per_attempt_tokens", "wave_planning_tokens",
                      "tranche_tokens", "program_tokens"), "spec.caps")
@@ -333,13 +458,56 @@ def _caps_and_allocation(spec: dict[str, Any], attempts: int) -> tuple[dict, dic
     allocation = _mapping(spec["allocation"], "spec.allocation")
     _required(allocation, ("ruling_record", "tranche_id", "tranche_prior_charged_tokens",
                            "program_prior_charged_tokens", "scored_allocation_tokens",
-                           "extras_allocation_tokens", "overhead_allocation_tokens"),
-              "spec.allocation")
+                           "extras_allocation_tokens", "overhead_allocation_tokens",
+                           "extras_allocation", "overhead_allocation",
+                           "overhead_measurement"), "spec.allocation")
     _text(allocation["ruling_record"], "spec.allocation.ruling_record")
-    _text(allocation["tranche_id"], "spec.allocation.tranche_id")
+    tranche = _text(allocation["tranche_id"], "spec.allocation.tranche_id")
     for key, value in allocation.items():
         if key.endswith("_tokens"):
             _positive_int(value, f"spec.allocation.{key}", allow_zero=True)
+    for key in ("extras_allocation", "overhead_allocation"):
+        if allocation[key] not in (tranche, PROGRAM_ONLY):
+            _fail(f"spec.allocation.{key} must be this tranche or program_only; "
+                  "the summary carries no other tranche's priors")
+    if allocation["overhead_measurement"] not in ("UNMEASURED", "recorded"):
+        _fail("spec.allocation.overhead_measurement must be UNMEASURED or recorded")
+    if allocation["overhead_measurement"] == "UNMEASURED" and \
+            allocation["overhead_allocation_tokens"] != 0:
+        _fail("UNMEASURED overhead carries zero recorded tokens, never a reserve estimate")
+    _validate_smokes(allocation, clusters)
+    ledger = _mapping(spec.get("runner_config"), "spec.runner_config").get(
+        "production_ledger_allocation")
+    if ledger is not None:
+        try:
+            validate_allocation_config(ledger)
+        except LedgerError as exc:
+            _fail(f"spec.runner_config.production_ledger_allocation: {exc}")
+        if wave_id not in ledger["wave_caps"]:
+            _fail("production_ledger_allocation.wave_caps must name this "
+                  f"freeze's wave {wave_id!r} exactly")
+        expected = {
+            "tranche_id": ledger["wave_tranche"][wave_id],
+            "extras_allocation": ledger["extras_allocation"],
+            "overhead_allocation": ledger["overhead"]["allocation"],
+            "overhead_measurement": ledger["overhead"].get("measurement", "recorded")}
+        for key, value in expected.items():
+            if allocation[key] != value:
+                _fail(f"spec.allocation.{key} drifts from the ledger allocation {value!r}")
+        if caps["tranche_tokens"] != ledger["tranche_caps"][tranche] or \
+                caps["program_tokens"] != ledger["program_cap"]:
+            _fail("spec.caps tranche/program drift from the ledger allocation")
+        opening = [(ledger[line]["tokens"], ledger[line]["allocation"])
+                   for line in ("seed", "overhead", "probe")] + [
+                   (c["tokens"], c["allocation"]) for c in ledger.get("opening_charges", [])]
+        priors = {"tranche_prior_charged_tokens":
+                  sum(t for t, a in opening if a == tranche),
+                  "program_prior_charged_tokens":
+                  sum(t for t, a in opening if a != "outside_program")}
+        for key, floor in priors.items():
+            if allocation[key] < floor:
+                _fail(f"spec.allocation.{key} is below the ledger opening {floor}; "
+                      "priors are charges that have happened, charged at freeze")
     worst_case = attempts * caps["per_attempt_tokens"]
     if allocation["scored_allocation_tokens"] < worst_case:
         _fail(f"scored allocation {allocation['scored_allocation_tokens']} does not cover "
@@ -347,11 +515,16 @@ def _caps_and_allocation(spec: dict[str, Any], attempts: int) -> tuple[dict, dic
               "enrollment must not silently shrink")
     if caps["wave_planning_tokens"] > allocation["scored_allocation_tokens"]:
         _fail("wave planning tokens exceed the scored allocation")
-    new = (allocation["scored_allocation_tokens"] + allocation["extras_allocation_tokens"]
-           + allocation["overhead_allocation_tokens"])
-    if allocation["tranche_prior_charged_tokens"] + new > caps["tranche_tokens"]:
+    # Decision 47 scope: scored draws tranche + program; program-only
+    # extras/overhead draw the program check only.
+    tranche_new = allocation["scored_allocation_tokens"] + sum(
+        allocation[f"{k}_allocation_tokens"] for k in ("extras", "overhead")
+        if allocation[f"{k}_allocation"] == tranche)
+    program_new = sum(allocation[f"{k}_allocation_tokens"]
+                      for k in ("scored", "extras", "overhead"))
+    if allocation["tranche_prior_charged_tokens"] + tranche_new > caps["tranche_tokens"]:
         _fail("prior charges plus this allocation exceed the tranche cap")
-    if allocation["program_prior_charged_tokens"] + new > caps["program_tokens"]:
+    if allocation["program_prior_charged_tokens"] + program_new > caps["program_tokens"]:
         _fail("prior charges plus this allocation exceed the program cap")
     return copy.deepcopy(caps), copy.deepcopy(allocation), worst_case
 
@@ -447,7 +620,7 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
     # which is exactly the named ineligibility below.
     schedule = ordered_schedule(copy.deepcopy(entries), tasks) if wave_id != "P" else entries
 
-    caps, allocation, worst_case = _caps_and_allocation(spec, len(schedule))
+    caps, allocation, worst_case = _caps_and_allocation(spec, len(schedule), wave_id, clusters)
     gates, gaps = _gates(spec)
     if wave_id == "P":
         gaps.append(STUDY_P_GAP)
@@ -455,7 +628,7 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
     config = _mapping(spec["runner_config"], "spec.runner_config")
     _required(config, ("provider_backend", "model", "local_base_url", "context",
                        "max_input_tokens", "max_output_tokens", "timeout_seconds",
-                       "max_calls", "global_cap_usd", "attempt_cap_usd",
+                       "max_calls", "max_recovery_rounds", "global_cap_usd", "attempt_cap_usd",
                        "price_snapshot_id", "price_source", "budget_authorization",
                        "prices", "transport"), "spec.runner_config")
     if config["provider_backend"] != "local":
@@ -465,6 +638,8 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
     for key in ("context", "max_input_tokens", "max_output_tokens",
                 "timeout_seconds", "max_calls"):
         _positive_int(config[key], f"spec.runner_config.{key}")
+    _positive_int(config["max_recovery_rounds"],
+                  "spec.runner_config.max_recovery_rounds", allow_zero=True)
     if config["max_input_tokens"] + config["max_output_tokens"] != config["context"]:
         _fail("reservation bound does not sum: max_input_tokens + max_output_tokens != context")
     if "token_cap" in config and config["token_cap"] != caps["per_attempt_tokens"]:
@@ -611,6 +786,11 @@ def build_pre_gpu_freeze_candidate(spec: dict[str, Any]) -> dict[str, Any]:
     if ledger != decision_26_allocation():
         _fail("pre-GPU candidate must bind the Decision 26 ledger "
               "allocation exactly (opening 4,610,173, overhead UNMEASURED)")
+    allocation = _mapping(spec.get("allocation"), "spec.allocation")
+    if allocation.get("extras_allocation_tokens") != SMOKE_WAVE_TOKENS or \
+            allocation.get("smokes") is None:
+        _fail("pre-GPU candidate must bind Decision 47 dual smokes: "
+              "300,000 program-only extras with fleet+SWE targets")
     freeze = build_production_freeze(spec)
     other = [g for g in freeze["production_gaps"]
              if not g.startswith("gate_not_verified:")]

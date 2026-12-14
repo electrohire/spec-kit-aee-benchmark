@@ -81,7 +81,7 @@ def spec(wave="L-A", *, gates_verified=True):
             "provider_backend": "local", "model": "local-model",
             "local_base_url": "http://127.0.0.1:8080/v1", "context": 65536,
             "max_input_tokens": 57344, "max_output_tokens": 8192,
-            "timeout_seconds": 7200, "max_calls": 120, "global_cap_usd": 100,
+            "timeout_seconds": 7200, "max_calls": 120, "max_recovery_rounds": 2, "global_cap_usd": 100,
             "attempt_cap_usd": 25, "price_snapshot_id": "local-inference",
             "price_source": "local", "budget_authorization": "test ruling",
             "prices": {"input": 0.0, "cached_input": 0.0, "output": 0.0},
@@ -96,9 +96,9 @@ def spec(wave="L-A", *, gates_verified=True):
                 "tranche_caps": {"tranche1": 19_000_000, "tranche2": 22_000_000},
                 "wave_caps": {wave: scored},
                 "wave_tranche": {wave: "tranche2"},
-                "extras_allocation": "tranche1",
+                "extras_allocation": "program_only",
                 "seed": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
-                "overhead": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
+                "overhead": {"tokens": 0, "allocation": "program_only", "basis": "fixture"},
                 "probe": {"tokens": 0, "allocation": "tranche1", "basis": "fixture"},
             },
             "production_ledger_root": "/var/lib/runner/production-ledger",
@@ -106,12 +106,15 @@ def spec(wave="L-A", *, gates_verified=True):
                 f"registry.example/fleet/python312@sha256:{DIGEST}",
         },
         "caps": {"per_attempt_tokens": 250_000, "wave_planning_tokens": scored - 100_000,
-                 "tranche_tokens": scored + 1_000_000, "program_tokens": 41_000_000},
+                 "tranche_tokens": 22_000_000, "program_tokens": 41_000_000},
         "allocation": {
-            "ruling_record": "owner allocation ruling (test)", "tranche_id": "tranche-2",
+            "ruling_record": "owner allocation ruling (test)", "tranche_id": "tranche2",
             "tranche_prior_charged_tokens": 0, "program_prior_charged_tokens": 1_000_000,
             "scored_allocation_tokens": scored, "extras_allocation_tokens": 300_000,
             "overhead_allocation_tokens": 100_000,
+            "extras_allocation": "program_only",
+            "overhead_allocation": "program_only",
+            "overhead_measurement": "recorded",
         },
         "gates": {name: {"verified": gates_verified,
                          "evidence_sha256": DIGEST if gates_verified else None}
@@ -199,7 +202,7 @@ def test_study_p_rejects_l_arms_letters_and_bad_orders(order):
     lambda s: s.pop("allocation"),
     lambda s: s["allocation"].pop("ruling_record"),
     lambda s: s["allocation"].update(scored_allocation_tokens=1_999_999),
-    lambda s: s["allocation"].update(tranche_prior_charged_tokens=10_000_000),
+    lambda s: s["allocation"].update(tranche_prior_charged_tokens=20_000_001),
     lambda s: s["allocation"].update(program_prior_charged_tokens=40_000_000),
     lambda s: s["caps"].update(wave_planning_tokens=99_000_000),
     lambda s: s["caps"].update(per_attempt_tokens=True),
@@ -378,6 +381,11 @@ def test_pre_gpu_candidate_is_never_eligible():
     candidate_spec = spec()
     candidate_spec["runner_config"]["production_ledger_allocation"] = \
         decision_26_allocation()
+    from benchmark_runner.production_freeze import decision_47_smoke_plan
+    candidate_spec["allocation"].update(
+        program_prior_charged_tokens=4_610_173,
+        overhead_allocation_tokens=0, overhead_measurement="UNMEASURED",
+        smokes=decision_47_smoke_plan(candidate_spec["clusters"]))
     for name in GPU_GATES:
         candidate_spec["gates"][name] = {"verified": False,
                                          "evidence_sha256": None}
@@ -427,4 +435,55 @@ def test_preservation_roots_are_registered_not_chosen():
         "raw_root": "/tmp/raw", "blinded_root": "/tmp/blinded",
         "arm_key_root": "/tmp/key"}
     with pytest.raises(ProductionFreezeError, match="registered"):
+        build_production_freeze(bad)
+
+
+def test_decision_47_program_only_scope_and_dual_smokes():
+    from benchmark_runner.production_freeze import decision_47_smoke_plan
+    cumulative = spec("L-B")
+    cumulative["allocation"].update(
+        tranche_prior_charged_tokens=20_000_000,  # +2M scored = tranche exact
+        overhead_allocation_tokens=0, overhead_measurement="UNMEASURED",
+        smokes=decision_47_smoke_plan(cumulative["clusters"]))
+    # Fixture ledger overhead is recorded; make it Decision 26-shaped.
+    cumulative["runner_config"]["production_ledger_allocation"]["overhead"][
+        "measurement"] = "UNMEASURED"
+    freeze = build_production_freeze(cumulative)  # 300k smoke is program-only
+    smokes = freeze["allocation"]["smokes"]
+    assert [x["task_kind"] for x in smokes] == ["fleet_repo", "swe_bench"]
+    assert all(x["token_cap"] == 150_000 and x["arm"] == "spec_kit_aee"
+               for x in smokes)
+    assert all(x["target"]["basis"] == "scored_reuse"
+               and "disclosed" in x["target"]["disclosure"] for x in smokes)
+    for mutate in (
+            lambda a: a.update(extras_allocation="tranche2"),
+            lambda a: a.update(overhead_allocation_tokens=1),
+            lambda a: a.update(extras_allocation_tokens=299_999),
+            lambda a: a["smokes"][0]["target"].update(cluster_id="L-24"),
+            lambda a: a.update(program_prior_charged_tokens=40_000_000)):
+        bad = copy.deepcopy(cumulative); mutate(bad["allocation"])
+        with pytest.raises(ProductionFreezeError):
+            build_production_freeze(bad)
+    throwaway = decision_47_smoke_plan(cumulative["clusters"], throwaways={
+        "fleet_repo": {"target_id": "smoke-fleet", "task_text_sha256": DIGEST,
+                       "image": f"registry.example/smoke@sha256:{DIGEST}",
+                       "shape_identical": True}})
+    assert throwaway[0]["target"]["basis"] == "throwaway"
+
+
+def test_decision_49_runner_config_and_recovery_required():
+    from benchmark_runner.production_freeze import decision_49_runner_config
+    for wave, scored in (("L-A", "10,000,000"), ("L-B", "12,000,000")):
+        cfg = decision_49_runner_config(wave)
+        assert (cfg["timeout_seconds"], cfg["max_calls"],
+                cfg["max_recovery_rounds"], cfg["global_cap_usd"],
+                cfg["attempt_cap_usd"]) == (7200, 120, 2, 100, 25)
+        assert cfg["transport"] == {
+            "min_request_gap_seconds": 1.0, "max_http_attempts": 6,
+            "base_backoff_seconds": 2.0, "max_backoff_seconds": 120.0,
+            "max_total_backoff_seconds": 300.0}
+        assert scored in cfg["budget_authorization"]
+        assert "grants no window and passes no G3" in cfg["budget_authorization"]
+    bad = spec(); del bad["runner_config"]["max_recovery_rounds"]
+    with pytest.raises(ProductionFreezeError, match="max_recovery_rounds"):
         build_production_freeze(bad)
