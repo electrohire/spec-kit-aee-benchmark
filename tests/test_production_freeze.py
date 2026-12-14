@@ -487,3 +487,96 @@ def test_decision_49_runner_config_and_recovery_required():
     bad = spec(); del bad["runner_config"]["max_recovery_rounds"]
     with pytest.raises(ProductionFreezeError, match="max_recovery_rounds"):
         build_production_freeze(bad)
+
+
+def test_decision_39_stub_pin_is_the_manifest_and_file_hash():
+    import json
+    from pathlib import Path
+
+    from benchmark_runner.production_freeze import _L10_STUB_PATH, _L10_STUB_SHA256
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads(
+        (root / "tools/fleet_images/manifest-lb.json").read_text())
+    stub = next(c["image_stub"] for c in manifest["clusters"]
+                if c["cluster"] == "L-10")
+    assert _L10_STUB_PATH == f"tools/fleet_images/{stub['file']}"
+    assert _L10_STUB_SHA256 == stub["sha256"] == hashlib.sha256(
+        (root / _L10_STUB_PATH).read_bytes()).hexdigest()
+
+
+def _stub_spec():
+    from benchmark_runner.production_freeze import _L10_STUB_PATH, _L10_STUB_SHA256
+    good = spec()
+    good["harness"]["files"][_L10_STUB_PATH] = _L10_STUB_SHA256
+    return good
+
+
+def test_decision_39_stub_hash_passes_build_verify_and_json():
+    from benchmark_runner.production_freeze import _L10_STUB_PATH, _L10_STUB_SHA256
+    freeze = build_production_freeze(_stub_spec())
+    assert freeze["files"][_L10_STUB_PATH] == _L10_STUB_SHA256
+    # The assembly route re-checks the map as freeze.files, and a
+    # candidate carries it one level down; both must pass too.
+    assert verify_production_freeze(freeze) is freeze
+    assert _L10_STUB_SHA256 in deterministic_json(freeze)
+    assert _L10_STUB_SHA256 in deterministic_json(
+        {"kind": "pre_gpu_freeze_candidate", "freeze": freeze})
+    assert build_cluster_manifests(freeze)
+    # An unkinded value gets no allowance, even at a files map.
+    with pytest.raises(ProductionFreezeError, match="credential-like"):
+        deterministic_json({"files": {_L10_STUB_PATH: _L10_STUB_SHA256}})
+
+
+@pytest.mark.parametrize("mutate", [
+    # Exact path, anything but the pinned hash: wrong digest,
+    # non-hash, and a credential-shaped value all refuse.  The
+    # guard has always scanned keys, not arbitrary string values
+    # (token_cap and friends are legitimate), so the exempt slot
+    # is held to the one pinned digest instead.
+    lambda s, p, h: s["harness"]["files"].update({p: DIGEST}),
+    lambda s, p, h: s["harness"]["files"].update({p: "nope"}),
+    lambda s, p, h: s["harness"]["files"].update({p: "Bearer example-value"}),
+    lambda s, p, h: s["harness"]["files"].update({p: h.upper()}),
+    lambda s, p, h: s["harness"]["files"].update({p: {"sha256": h}}),
+    # Neighboring and look-alike credential-like file keys.
+    lambda s, p, h: s["harness"]["files"].update(
+        {"tools/fleet_images/other-credentials.py": DIGEST}),
+    lambda s, p, h: s["harness"]["files"].update({p + ".bak": h}),
+    lambda s, p, h: s["harness"]["files"].update(
+        {p.replace("credentials", "CREDENTIALS"): h}),
+    lambda s, p, h: s["harness"]["files"].update(
+        {"tools/fleet_images/api_key.py": DIGEST}),
+    # Credential-like fields anywhere, nested included.
+    lambda s, p, h: s["serving"].update(api_key="nope"),
+    lambda s, p, h: s["runner_config"].update(password="nope"),
+    lambda s, p, h: s["runner_config"]["transport"].update(secret="nope"),
+    lambda s, p, h: s["gates"]["isolation"].update(private_key="nope"),
+    lambda s, p, h: s["clusters"][0]["environment"].update(credentials="nope"),
+    # The exact stub path and pin anywhere but the file-hash map,
+    # including a dotted key spoofing the map's display path.
+    lambda s, p, h: s["serving"].update({p: h}),
+    lambda s, p, h: s["harness"].update({p: h}),
+    lambda s, p, h: s.update({"harness.files": {p: h}}),
+    lambda s, p, h: s["clusters"][0].update({p: h}),
+])
+def test_credential_guard_still_refuses_everything_but_the_stub_pin(mutate):
+    from benchmark_runner.production_freeze import _L10_STUB_PATH, _L10_STUB_SHA256
+    bad = _stub_spec()  # the legitimate pin never masks a refusal
+    mutate(bad, _L10_STUB_PATH, _L10_STUB_SHA256)
+    with pytest.raises(ProductionFreezeError, match="credential-like"):
+        build_production_freeze(bad)
+
+
+def test_tampered_stub_pin_in_a_freeze_refuses_verification():
+    from benchmark_runner.production_freeze import _L10_STUB_PATH, _L10_STUB_SHA256
+    for mutate in (
+            lambda f: f["files"].update({_L10_STUB_PATH: DIGEST}),
+            lambda f: f["config"].update({_L10_STUB_PATH: _L10_STUB_SHA256}),
+            lambda f: f["files"].update({"tools/secret.py": DIGEST})):
+        freeze = build_production_freeze(_stub_spec())
+        mutate(freeze)
+        # Even with a recomputed freeze_id, the guard refuses first.
+        freeze["freeze_id"] = sha(canonical(
+            {k: v for k, v in freeze.items() if k != "freeze_id"}))
+        with pytest.raises(ProductionFreezeError, match="credential-like"):
+            verify_production_freeze(freeze)
