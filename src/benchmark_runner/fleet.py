@@ -147,9 +147,24 @@ def grade_attempt(store: Store, task: dict[str, Any], attempt: dict[str, Any],
     return record
 
 
-def grade_store(store: Store) -> list[dict[str, Any]]:
-    """Grade every ungraded fleet attempt recorded in the store."""
+def grade_store(store: Store, *, docker_runner=None) -> list[dict[str, Any]]:
+    """Grade every ungraded fleet attempt recorded in the store.
+
+    A declared production freeze (``production: True`` or a Study L/P
+    ``wave_id``, the runner's own declaration rule) grades only inside
+    each cluster's digest-pinned image through
+    ``production_grading``; there is no host fallback, so a missing
+    staging record or a drifted digest refuses instead of stamping a
+    host-environment grade.  Non-production stores keep the recorded
+    host route exactly.
+    """
     manifest = read_json(store.root / "freeze.json")
+    cfg = manifest.get("config") or {}
+    production = cfg.get("production") is True \
+        or cfg.get("wave_id") in ("L-A", "L-B", "P")
+    if production and cfg.get("wave_id") not in ("L-A", "L-B"):
+        raise ValueError("production fleet grading is Study L only; "
+                         f"wave_id {cfg.get('wave_id')!r} has no image route")
     tasks = {task["instance_id"]: task
              for task in manifest["tasks"]["tasks"] if is_fleet_task(task)}
     attempts = {row["attempt_id"]: row for row in store.events("attempts")}
@@ -159,7 +174,15 @@ def grade_store(store: Store) -> list[dict[str, Any]]:
         attempt = attempts[attempt_id]
         if attempt_id in graded or attempt["task_id"] not in tasks:
             continue
-        record = grade_attempt(store, tasks[attempt["task_id"]], attempt)
+        if production:
+            # Deferred: production_grading reads this module's copy
+            # shape, so a top-level import would cycle.
+            from .production_grading import grade_attempt_in_image
+            record = grade_attempt_in_image(
+                store, tasks[attempt["task_id"]], attempt,
+                docker_runner=docker_runner)
+        else:
+            record = grade_attempt(store, tasks[attempt["task_id"]], attempt)
         if record is not None:
             results.append(record)
     return results

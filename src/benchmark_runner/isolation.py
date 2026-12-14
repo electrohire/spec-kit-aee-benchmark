@@ -79,6 +79,20 @@ class DockerSandbox:
                 "stdout": _decode(result.stdout),
                 "stderr": _decode(result.stderr)}
 
+    def copy_in(self, source, destination):
+        """One explicit ``docker cp`` into the container; never a mount.
+
+        The destination is a plain absolute container path, so a caller
+        cannot smuggle docker flags or a second container through it.
+        """
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(destination)) \
+                or ".." in Path(destination).parts:
+            raise ValueError("container destination must be a plain "
+                             "absolute path without '..'")
+        self._run(["docker", "cp", str(source),
+                   self.name + ":" + str(destination)],
+                  check=True, capture_output=True, timeout=600)
+
     def stage_workflow(self, root):
         """Copy a strict allowlist of pristine core assets, never controller memory."""
         with tempfile.TemporaryDirectory(prefix="workflow-assets-") as folder:
