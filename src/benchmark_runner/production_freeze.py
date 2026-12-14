@@ -27,7 +27,8 @@ from typing import Any
 from .arms import ALL_ARMS, LETTER_ARMS, verifier_provenance_of
 from .experiment import ordered_schedule
 from .fleet import validate_fleet_task
-from .production_ledger import LedgerError, validate_allocation_config
+from .production_ledger import (LedgerError, decision_26_allocation,
+                                validate_allocation_config)
 from .store import canonical, sha
 
 
@@ -91,6 +92,11 @@ REQUIRED_GATES = (
     "capture_denominator",
     "fingerprint_parallel_1",
 )
+
+# The two required gates that can only be proven against the served
+# model inside a granted window.  A pre-GPU candidate carries them
+# unverified by construction and can therefore never be eligible.
+GPU_GATES = ("real_smoke", "fingerprint_parallel_1")
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -552,6 +558,71 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
     }
     freeze["freeze_id"] = sha(canonical(freeze))
     return freeze
+
+
+def build_pre_gpu_freeze_candidate(spec: dict[str, Any]) -> dict[str, Any]:
+    """Exact Study L freeze candidate before any GPU proof exists.
+
+    ``spec`` is a :func:`build_production_freeze` spec for L-A or L-B
+    plus a non-empty ``decisions`` list naming the owner decisions and
+    deviations the candidate binds.  The ledger config must be the
+    Decision 26 allocation exactly (recorded opening 4,610,173,
+    overhead U UNMEASURED); the ledger root and every fleet sandbox
+    image must be present, so the only gaps a candidate may carry are
+    unverified gates.  GPU gates must be unverified with no evidence:
+    claiming a served-model proof here is a refusal, not a shortcut.
+    The result is always production-ineligible.  Completing it is one
+    in-window step: prove the GPU gates (and any other named gate
+    still unverified) against the served model, then rebuild the
+    freeze from the same spec with that evidence -- never edit this
+    candidate into eligibility.  No I/O, model call, or spend.
+    """
+    spec = _mapping(copy.deepcopy(spec), "spec")
+    decisions = spec.pop("decisions", None)
+    if not isinstance(decisions, list) or not decisions or not all(
+            isinstance(d, str) and d.strip() for d in decisions):
+        _fail("spec.decisions must name the owner decisions/deviations bound")
+    if spec.get("wave_id") not in ("L-A", "L-B"):
+        _fail("a pre-GPU candidate is Study L only (L-A or L-B)")
+    gates = _mapping(spec.get("gates"), "spec.gates")
+    for name in GPU_GATES:
+        gate = _mapping(gates.get(name), f"spec.gates.{name}")
+        if gate.get("verified") is not False or gate.get("evidence_sha256") is not None:
+            _fail(f"pre-GPU candidate cannot carry {name} proof: it is "
+                  "owed inside a granted window against the served model")
+    config = _mapping(spec.get("runner_config"), "spec.runner_config")
+    ledger = config.get("production_ledger_allocation")
+    if ledger != decision_26_allocation():
+        _fail("pre-GPU candidate must bind the Decision 26 ledger "
+              "allocation exactly (opening 4,610,173, overhead UNMEASURED)")
+    freeze = build_production_freeze(spec)
+    other = [g for g in freeze["production_gaps"]
+             if not g.startswith("gate_not_verified:")]
+    if other:
+        _fail(f"pre-GPU candidate still lacks non-gate inputs: {other}")
+    opening = (ledger["seed"]["tokens"] + ledger["overhead"]["tokens"]
+               + ledger["probe"]["tokens"]
+               + sum(c["tokens"] for c in ledger.get("opening_charges", [])))
+    candidate = {
+        "schema_version": 1,
+        "kind": "pre_gpu_freeze_candidate",
+        "wave_id": freeze["wave_id"],
+        "production_eligible": False,
+        "gpu_gates_owed": list(GPU_GATES),
+        "production_gaps": copy.deepcopy(freeze["production_gaps"]),
+        "decisions": decisions,
+        "ledger_opening_recorded_tokens": opening,
+        "overhead_measurement": ledger["overhead"]["measurement"],
+        "freeze": freeze,
+        "completion": (
+            "inside a granted window, before scored spend: prove "
+            "real_smoke and fingerprint_parallel_1 (real Pair D "
+            "collector, multi-hour duration) and any other named "
+            "unverified gate, then rebuild the production freeze "
+            "from the same spec with that evidence"),
+    }
+    candidate["candidate_sha256"] = sha(canonical(candidate))
+    return candidate
 
 
 def verify_production_freeze(freeze: dict[str, Any]) -> dict[str, Any]:

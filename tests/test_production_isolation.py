@@ -425,3 +425,41 @@ def test_pair_d_refuses_drift_and_unreachable():
         metadata(), [a.replace("65536", "32768") for a in ARGV])["admitted"]
     unreachable = validate_pair_d_fingerprint(None, ARGV)
     assert unreachable["exit_code"] == 3 and not unreachable["admitted"]
+
+
+def test_l10_grading_environment_consumes_tools_manifest(tmp_path):
+    from pathlib import Path
+    import shutil
+    env = grading_environment("AXIOVEX/glossa-lab")
+    assert env["cluster_id"] == "L-10" and env["same_all_arms"] is True
+    assert env["base_commit"] == "643e68d2665030c6f5d0d2272e90c980dd46cfb6"
+    assert env["acceptance_command"].count(
+        "--deselect=tests/test_aee_core.py::test_score_dict_shape") == 1
+    assert env["operator_lock"]["sha256"] == \
+        "f121942a66d519ce2681e069a7682c4297f7788bfc1cff686c83da03676e5b1d"
+    assert env["image_stub"]["sha256"] == \
+        "afec14fd4812bfc725d5744cf77b6e674807af62724e78bbc9fd5df1e5ae8318"
+    assert [d.split(")")[0] for d in env["known_deviations"]] == [
+        "L-10 (Decision 38", "L-10 (Decision 39", "L-10 (Decision 40"]
+    # The Decision 39 stub is image-only: no host env or host oracle.
+    with pytest.raises(ValueError, match="image-only"):
+        grading_env_build_plan("AXIOVEX/glossa-lab", env["base_commit"],
+                               tmp_path / "c", tmp_path / "e")
+    with pytest.raises(ValueError, match="image-only"):
+        oracle_smoke_fleet("AXIOVEX/glossa-lab", tmp_path / "c",
+                           tmp_path / "e", runner=fleet_runner(0),
+                           base_commit=env["base_commit"])
+    # Drift in a copied manifest refuses, never falls back to a default.
+    source = Path(__file__).resolve().parents[1] / "tools" / "fleet_images"
+    copied = tmp_path / "fleet_images"
+    shutil.copytree(source, copied)
+    manifest = json.loads((copied / "manifest-lb.json").read_text())
+    row = next(c for c in manifest["clusters"] if c["cluster"] == "L-10")
+    row["environment"]["acceptance_command"] += " --deselect=tests/other.py::x"
+    (copied / "manifest-lb.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="exactly"):
+        grading_environment("AXIOVEX/glossa-lab",
+                            fleet_manifest=copied / "manifest-lb.json")
+    with pytest.raises(ValueError, match="missing"):
+        grading_environment("AXIOVEX/glossa-lab",
+                            fleet_manifest=tmp_path / "absent.json")

@@ -703,7 +703,100 @@ FLEET_GRADING_ENVIRONMENTS: dict[str, dict[str, Any]] = {
 Runner = Callable[..., Any]
 
 
-def grading_environment(repo: str) -> dict[str, Any]:
+# L-10 is the one fleet cluster whose base carries no pinned
+# environment.  Its acceptance definition is not restated here:
+# tools/fleet_images/manifest-lb.json is the sole definition (owner
+# Decisions 38 lock, 39 image stub, 40 exact base-red deselect), and
+# this module consumes and hash-checks that manifest, failing closed
+# on any drift.  The stub stays image-only; nothing here copies it
+# into a host environment or reads credential machinery.
+L10_REPO = "AXIOVEX/glossa-lab"
+L10_BASE_RED_DESELECT = "tests/test_aee_core.py::test_score_dict_shape"
+_DEFAULT_FLEET_MANIFEST = (Path(__file__).resolve().parents[2]
+                           / "tools" / "fleet_images" / "manifest-lb.json")
+
+
+def _l10_environment(manifest_path: str | Path | None) -> dict[str, Any]:
+    path = Path(manifest_path) if manifest_path else _DEFAULT_FLEET_MANIFEST
+    if not path.is_file():
+        raise ValueError(
+            f"L-10 fleet manifest missing at {path}; refusing to grade "
+            f"{L10_REPO} without its sole acceptance definition")
+    raw = path.read_bytes()
+    try:
+        manifest = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"L-10 fleet manifest is not JSON: {exc}") from exc
+    rows = [c for c in manifest.get("clusters", [])
+            if isinstance(c, Mapping) and c.get("cluster") == "L-10"]
+    if manifest.get("wave") != "lb" or len(rows) != 1:
+        raise ValueError("L-10 manifest must be the L-B manifest with "
+                         "exactly one L-10 cluster")
+    row = rows[0]
+    if row.get("repo") != L10_REPO or not _COMMIT.match(
+            str(row.get("base_commit"))):
+        raise ValueError("L-10 manifest row must name AXIOVEX/glossa-lab "
+                         "at a full base commit")
+    env = row.get("environment")
+    if not isinstance(env, Mapping) or not str(
+            env.get("acceptance_command", "")).strip():
+        raise ValueError("L-10 manifest row carries no acceptance command")
+    if sorted(row.get("pin_files", {})) != sorted(env.get("pin_files", [])) \
+            or not all(_SHA256.match(str(h))
+                       for h in row.get("pin_files", {}).values()):
+        raise ValueError("L-10 pin files drift from the manifest environment")
+    lock, stub, deselect = (row.get("operator_lock"), row.get("image_stub"),
+                            row.get("base_red_deselect"))
+    if not all(isinstance(x, Mapping) for x in (lock, stub, deselect)):
+        raise ValueError("L-10 requires its Decision 38 lock, Decision 39 "
+                         "image stub, and Decision 40 deselect declaration")
+    for label, name, digest in (
+            ("operator lock", lock.get("file"), lock.get("sha256")),
+            ("lock inputs", lock.get("inputs_file"), lock.get("inputs_sha256")),
+            ("image stub", stub.get("file"), stub.get("sha256"))):
+        target = path.parent / str(name)
+        if not name or Path(str(name)).name != name or not target.is_file() \
+                or sha(target.read_bytes()) != digest:
+            raise ValueError(f"L-10 {label} missing or hash drift")
+    if b"--hash=sha256:" not in (path.parent / lock["file"]).read_bytes() \
+            or env.get("require_hashes") is not True \
+            or env.get("requirements") is not None:
+        raise ValueError("L-10 Decision 38 lock must be the hash-pinned "
+                         "requirements source, deps only")
+    if stub.get("module") != "dynamic_credentials":
+        raise ValueError("L-10 Decision 39 stub must be dynamic_credentials")
+    if deselect.get("nodeid") != L10_BASE_RED_DESELECT or re.findall(
+            r"--deselect[= ](\S+)", env["acceptance_command"]) != [
+            L10_BASE_RED_DESELECT]:
+        raise ValueError("L-10 acceptance must deselect exactly "
+                         f"{L10_BASE_RED_DESELECT} and nothing else "
+                         "(Decision 40, identical for every arm)")
+    deviations = [d for d in manifest.get("known_deviations", [])
+                  if isinstance(d, str) and d.startswith("L-10 (Decision ")]
+    if sorted(d.split(")")[0] for d in deviations) != [
+            "L-10 (Decision 38", "L-10 (Decision 39", "L-10 (Decision 40"]:
+        raise ValueError("L-10 manifest must record exactly the Decision "
+                         "38/39/40 deviations")
+    result = deepcopy(dict(env))
+    result.update({
+        "cluster_id": "L-10", "repo": L10_REPO,
+        "base_commit": row["base_commit"],
+        "pin_file_sha256": deepcopy(row["pin_files"]),
+        "operator_lock": deepcopy(dict(lock)),
+        "image_stub": deepcopy(dict(stub)),
+        "base_red_deselect": deepcopy(dict(deselect)),
+        "known_deviations": deviations,
+        "manifest": "tools/fleet_images/manifest-lb.json",
+        "manifest_sha256": sha(raw),
+        "same_all_arms": True,
+    })
+    return result
+
+
+def grading_environment(repo: str, *,
+                        fleet_manifest: str | Path | None = None) -> dict[str, Any]:
+    if repo == L10_REPO:
+        return _l10_environment(fleet_manifest)
     if repo not in FLEET_GRADING_ENVIRONMENTS:
         raise ValueError(
             f"no pinned grading environment for {repo!r}; refusing to "
@@ -742,6 +835,11 @@ def grading_env_build_plan(repo: str, base_commit: str, checkout: str | Path,
     stamped non-definitive rows that way, and ``grade_store`` skips
     already-graded attempts."""
     spec = grading_environment(repo)
+    if spec.get("operator_lock"):
+        raise ValueError(
+            "L-10 has no host grading environment: its Decision 39 stub "
+            "is image-only, so grading runs in the digest-pinned "
+            "per-cluster image, never a host venv")
     if not _COMMIT.match(str(base_commit)):
         raise ValueError("base_commit must be a full commit hash")
     checkout, env_dir = Path(checkout), Path(env_dir)
@@ -849,6 +947,10 @@ def oracle_smoke_fleet(repo: str, checkout: str | Path, env_dir: str | Path,
     0/1, or a timeout) leaves ``resolved`` unknown.
     """
     spec = grading_environment(repo)
+    if spec.get("operator_lock"):
+        raise ValueError(
+            "L-10 oracle runs in its digest-pinned per-cluster image "
+            "(Decision 39 stub is image-only), not a host environment")
     checkout, env_dir = Path(checkout), Path(env_dir)
     record: dict[str, Any] = {
         "kind": "fleet_oracle_smoke", "repo": repo, "base_commit": base_commit,
