@@ -42,6 +42,10 @@ def manifest(tmp_path, *, production=True, fleet=False, wave_cap=250_000):
             "allocation": {"ruling_record": "fixture", "tranche_id": "tranche-2"},
             "production_ledger_allocation": allocation(wave_cap),
             "production_ledger_root": str(tmp_path / "ledger"),
+            "production_preservation_roots": {
+                "raw_root": str(tmp_path / "raw"),
+                "blinded_root": str(tmp_path / "blinded"),
+                "arm_key_root": str(tmp_path / "arm-key")},
         })
     task = {"instance_id": "T-1", "base_commit": BASE, "image": IMAGE}
     if fleet:
@@ -49,7 +53,7 @@ def manifest(tmp_path, *, production=True, fleet=False, wave_cap=250_000):
                 "task_kind": "fleet_repo", "repo": "example/repo",
                 "copy_root": str(tmp_path / "copies"),
                 "acceptance": {"kind": "test_suite", "command": "pytest -q"}}
-    return {"freeze_id": "f" * 64, "config": cfg,
+    return {"freeze_id": "f" * 64, "harness_commit": "c" * 40, "config": cfg,
             "tasks": {"tasks": [task]},
             "schedule": [{"task_id": "T-1", "arm": "baseline", "repeat": 1,
                           "attempt_id": ATTEMPT, "seed": 7}]}
@@ -68,7 +72,16 @@ class FakeSandbox:
     def execute(self, command, timeout=60):
         if "rev-parse" in command:
             return {"exit_code": 0, "stdout": BASE + "\n", "stderr": ""}
+        if command.startswith("tar -cf "):
+            return {"exit_code": 0, "stdout": "", "stderr": ""}
         return {"exit_code": 1, "stdout": "", "stderr": ""}
+
+    def copy_out(self, source, destination):
+        from pathlib import Path
+        destination = Path(destination)
+        assert not destination.exists()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"attempt tree tar")
 
 
 DOCKER = {"image_id": "sha256:" + "e" * 64, "image": IMAGE,

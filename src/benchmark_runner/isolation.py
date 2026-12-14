@@ -93,6 +93,26 @@ class DockerSandbox:
                    self.name + ":" + str(destination)],
                   check=True, capture_output=True, timeout=600)
 
+    def copy_out(self, source, destination):
+        """One explicit ``docker cp`` out of the container; never a mount.
+
+        The source is a plain absolute container path (the same rule
+        as :meth:`copy_in`) and the destination must not exist, so a
+        preservation snapshot can never overwrite an earlier one.
+        """
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(source)) \
+                or ".." in Path(source).parts:
+            raise ValueError("container source must be a plain "
+                             "absolute path without '..'")
+        destination = Path(destination)
+        if destination.exists() or destination.is_symlink():
+            raise ValueError(
+                f"refusing to overwrite existing copy-out {destination}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self._run(["docker", "cp", self.name + ":" + str(source),
+                   str(destination)], check=True, capture_output=True,
+                  timeout=600)
+
     def stage_workflow(self, root):
         """Copy a strict allowlist of pristine core assets, never controller memory."""
         with tempfile.TemporaryDirectory(prefix="workflow-assets-") as folder:

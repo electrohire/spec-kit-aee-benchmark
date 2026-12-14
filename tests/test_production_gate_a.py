@@ -225,8 +225,12 @@ def campaign_manifest():
                  "attempt_id": f"{t}--{arm}--r1"}
                 for t, c in (("T-1", "L-24"), ("T-2", "L-09"))
                 for arm in ("baseline", "spec_kit")]
-    return {"freeze_id": "f" * 64,
-            "config": {"production": True, "wave_id": "L-A"},
+    return {"freeze_id": "f" * 64, "harness_commit": "c" * 40,
+            "config": {"production": True, "wave_id": "L-A",
+                       "production_preservation_roots": {
+                           "raw_root": "/var/lib/runner/spec-kit-aee-benchmark-production/wave-la-raw",
+                           "blinded_root": "/var/lib/runner/spec-kit-aee-benchmark-production/wave-la-blinded",
+                           "arm_key_root": "/var/lib/runner/spec-kit-aee-benchmark-production/wave-la-arm-key"}},
             "tasks": {"tasks": tasks}, "schedule": schedule}
 
 
@@ -248,6 +252,16 @@ def fake_runner_run(started):
     return run_fn
 
 
+def fake_captures(manifest, attempts, roots):
+    # The real verifier is proven in test_production_preservation;
+    # the driver tests fake the runner, so they fake its captures.
+    return [{"attempt_id": e["attempt_id"], "status": "completed",
+             "missing": [], "record_sha256": "a" * 64}
+            for e in manifest["schedule"]
+            if any(a["attempt_id"] == e["attempt_id"]
+                   and a["status"] != "started" for a in attempts)]
+
+
 def test_campaign_fingerprints_each_cluster_in_order_with_progress():
     seen, started, lines = [], [], []
 
@@ -259,7 +273,8 @@ def test_campaign_fingerprints_each_cluster_in_order_with_progress():
                           fingerprint_source=source,
                           run_fn=fake_runner_run(started),
                           emit=lines.append, clock=CLOCK,
-                          heartbeat_seconds=None)
+                          heartbeat_seconds=None,
+                          preservation_verifier=fake_captures)
     assert [c for c, _ in seen] == ["L-24", "L-09"]
     assert seen[0][1] == [] and len(seen[1][1]) == 2  # before each cluster
     assert record["complete"] and record["clusters_done"] == 2
@@ -280,7 +295,8 @@ def test_campaign_mismatch_halts_before_cluster_spend():
         run_campaign(".", campaign_manifest(), "out",
                      fingerprint_source=sources.__getitem__,
                      run_fn=fake_runner_run(started), emit=lambda s: None,
-                     clock=CLOCK, heartbeat_seconds=None)
+                     clock=CLOCK, heartbeat_seconds=None,
+                          preservation_verifier=fake_captures)
     assert halt.value.cluster_id == "L-09"
     assert halt.value.record["checks"]["parallel"] is False
     assert started == ["T-1--baseline--r1", "T-1--spec_kit--r1"]
@@ -288,7 +304,8 @@ def test_campaign_mismatch_halts_before_cluster_spend():
         run_campaign(".", campaign_manifest(), "out",
                      fingerprint_source=lambda c: (None, []),
                      run_fn=fake_runner_run([]), emit=lambda s: None,
-                     heartbeat_seconds=None)
+                     heartbeat_seconds=None,
+                          preservation_verifier=fake_captures)
     assert down.value.record["exit_code"] == 3
 
 
@@ -301,7 +318,8 @@ def test_campaign_refuses_interleaved_and_nonproduction():
     manifest["config"] = {}
     with pytest.raises(DriverError, match="production"):
         run_campaign(".", manifest, "out", run_fn=fake_runner_run([]),
-                     heartbeat_seconds=None)
+                     heartbeat_seconds=None,
+                          preservation_verifier=fake_captures)
 
 
 def test_runner_hook_halts_before_reservation(tmp_path, monkeypatch):

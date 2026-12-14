@@ -29,6 +29,7 @@ from .experiment import ordered_schedule
 from .fleet import validate_fleet_task
 from .production_ledger import (LedgerError, decision_26_allocation,
                                 validate_allocation_config)
+from .production_staging import registered_roots
 from .store import canonical, sha
 
 
@@ -508,6 +509,21 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
             or ":latest@" in fleet_image):
         _fail("spec.runner_config.production_fleet_sandbox_image must be "
               "digest-pinned as name@sha256:<64 hex>, never :latest")
+    # Preservation roots are registered, not chosen: a Study L freeze
+    # binds its wave's raw/blinded/arm-key roots under the production
+    # program root, and a caller naming different roots refuses
+    # rather than quietly preserving somewhere else.  Study P has no
+    # registered roots, which is a named gap beside its harness gap.
+    if wave_id in ("L-A", "L-B"):
+        registered = registered_roots(wave_id)
+        roots = {key: registered[key]
+                 for key in ("raw_root", "blinded_root", "arm_key_root")}
+        if config.get("production_preservation_roots") not in (None, roots):
+            _fail("spec.runner_config.production_preservation_roots drifts "
+                  f"from the registered {wave_id} roots {roots}")
+        config["production_preservation_roots"] = roots
+    elif config.get("production_preservation_roots") is None:
+        gaps.append("production_preservation_roots_missing")
     config.update({
         "production": True,
         "schema_version": 1,
