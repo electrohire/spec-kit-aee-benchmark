@@ -172,7 +172,8 @@ def test_unverified_gates_are_named_gaps_not_runnable():
 def test_study_p_identities_distinct_and_always_ineligible():
     freeze = build_production_freeze(spec("P"))  # all gates "verified"
     assert freeze["production_eligible"] is False
-    assert freeze["production_gaps"] == [STUDY_P_GAP]
+    assert freeze["production_gaps"] == [STUDY_P_GAP,
+                                         "production_preservation_roots_missing"]
     assert [e["arm"] for e in freeze["schedule"]] == ["P2", "P1"]
     assert freeze["arm_identities"] == STUDY_P_ARM_IDENTITIES
     assert STUDY_P_ARM_IDENTITIES["P1"]["label"] == "executable-only"
@@ -410,3 +411,20 @@ def test_pre_gpu_candidate_is_never_eligible():
     del missing["runner_config"]["production_ledger_root"]
     with pytest.raises(ProductionFreezeError, match="non-gate inputs"):
         build_pre_gpu_freeze_candidate(missing)
+
+
+def test_preservation_roots_are_registered_not_chosen():
+    from benchmark_runner.production_staging import registered_roots
+    for wave in ("L-A", "L-B"):
+        roots = build_production_freeze(spec(wave))["config"][
+            "production_preservation_roots"]
+        registered = registered_roots(wave)
+        assert roots == {k: registered[k] for k in
+                         ("raw_root", "blinded_root", "arm_key_root")}
+        assert len(set(roots.values())) == 3
+    bad = spec()
+    bad["runner_config"]["production_preservation_roots"] = {
+        "raw_root": "/tmp/raw", "blinded_root": "/tmp/blinded",
+        "arm_key_root": "/tmp/key"}
+    with pytest.raises(ProductionFreezeError, match="registered"):
+        build_production_freeze(bad)

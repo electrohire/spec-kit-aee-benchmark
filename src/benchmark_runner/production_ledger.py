@@ -793,12 +793,15 @@ def verify_preserved(root, bundle_id):
 
 
 def delete_bundle(root, bundle_id):
-    """Always refused. Decisions 15/21: nothing is deleted until an
-    archive destination is defined and verified, and this module
-    neither defines nor verifies one."""
+    """Always refused. Decision 24 defines the archive destination
+    (GitHub release attachments), but gate-consumed evidence moves
+    only after the checker amendment and a restore test; neither is
+    this module's to assert, and nothing is deleted or moved here."""
     raise LedgerError(
-        "bundle deletion is refused: no archive destination is defined "
-        "and verified in this module (Decisions 15 and 21)")
+        "bundle deletion is refused: Decision 24 archive (GitHub "
+        "release attachments) requires the checker amendment and a "
+        "restore test before evidence moves, and deletion is never "
+        "this module's operation")
 
 
 # -- blinded scoring bundles (B-7.1) ----------------------------------------

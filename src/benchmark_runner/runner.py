@@ -26,6 +26,9 @@ from .fleet import copy_path, is_fleet_task, validate_fleet_task
 from .isolation import DirectorySandbox, DockerSandbox, FleetContainerSandbox
 from .production_isolation import require_isolated_copy, require_production_sandbox
 from .production_ledger import ProductionLedger, validate_allocation_config
+from .production_preservation import (
+    PreservationError, capture_repository, validate_preservation_roots,
+    write_capture_manifest)
 from .residual import ResidualSession
 from .provider import (AttemptWallExpiredError, OpenAIProvider, ProviderError,
                        provider_spec, transport_policy)
@@ -1969,6 +1972,13 @@ def _production_context(manifest):
             "production config requires an absolute production_ledger_root: "
             "caps are checked against the persistent ledger's prior "
             "charges, never a fresh per-store balance")
+    roots = validate_preservation_roots(
+        cfg.get("production_preservation_roots"))
+    if not isinstance(manifest.get("harness_commit"), str) \
+            or not manifest["harness_commit"].strip():
+        raise ValueError(
+            "production manifest requires harness_commit: a preserved "
+            "bundle names its harness identity, never a placeholder")
     ceiling = cfg.get("token_cap")
     if type(ceiling) is not int or ceiling <= 0:
         raise ValueError("production config requires a positive integer token_cap")
@@ -1988,7 +1998,8 @@ def _production_context(manifest):
                                  "nonnegative integer")
             priors[scope] = max(priors.get(scope, 0), summary[field])
     return {"wave": wave, "allocation": allocation, "priors": priors,
-            "ledger_root": ledger_root, "ceiling": ceiling, "ledger": None}
+            "ledger_root": ledger_root, "ceiling": ceiling, "ledger": None,
+            "preservation_roots": roots}
 
 
 def _open_production_ledger(production):
@@ -2063,6 +2074,30 @@ def _gate_production_sandbox(task, entry, sandbox):
     if evidence is None:
         evidence = details.get("isolation_evidence")
     return require_production_sandbox(details, evidence)
+
+
+def _capture_production_attempt(production, store, manifest, entry, task,
+                                terminal, snapshot_error=None):
+    """Per-attempt capture manifest, after settlement and tripwire.
+
+    A snapshot failure is recorded in the manifest first, then
+    raised: the campaign halts over an unpreserved scored attempt
+    instead of continuing as if preservation had happened.
+    """
+    ledger_entry = next((e for e in production["ledger"].entries()
+                         if e["id"] == entry["attempt_id"]), None) \
+        if production.get("ledger") is not None else None
+    record = write_capture_manifest(
+        store, manifest, entry, task, terminal,
+        production["preservation_roots"], ledger_entry=ledger_entry,
+        snapshot_error=snapshot_error)
+    if snapshot_error:
+        raise PreservationError(
+            f"{entry['attempt_id']}: repository snapshot failed "
+            f"({snapshot_error}); capture manifest "
+            f"{record['record_sha256']} names the absence and the "
+            "campaign halts")
+    return record
 
 
 def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
@@ -2176,6 +2211,11 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                                           "timestamp": utc()})
                 record_tripwire(store, identity, "skipped",
                                 "pre-skipped: diagnostic evidence not recorded; no inference issued")
+                if production is not None:
+                    _capture_production_attempt(
+                        production, store, manifest, entry,
+                        tasks[entry["task_id"]],
+                        store.events("attempts")[-1])
                 continue
             try:
                 gate = ensure_setup(entry)
@@ -2197,6 +2237,11 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                                            "behavior": "skip_and_continue",
                                            "behavior_changed": False,
                                            "timestamp": utc()})
+                if production is not None:
+                    _capture_production_attempt(
+                        production, store, manifest, entry,
+                        tasks[entry["task_id"]],
+                        store.events("attempts")[-1])
                 continue
             # Amendment 1 R-A6: probe the shared worker immediately
             # before the attempt starts. A busy worker (or a failed
@@ -2239,6 +2284,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
             tick, result = time.monotonic(), {}
             status, reason = "completed", None
             provider_created = False
+            snapshot_error = None
             try:
                 with make_sandbox(tasks[entry["task_id"]], entry, cfg=cfg,
                                   production=production is not None) as sandbox:
@@ -2250,26 +2296,40 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                     if production is not None:
                         _gate_production_sandbox(
                             tasks[entry["task_id"]], entry, sandbox)
-                    provider = make_provider(cfg, store, budget, identity)
-                    provider_created = True
                     try:
-                        result = execute_attempt(root, tasks[entry["task_id"]], entry["arm"], provider,
-                                                 sandbox, store, identity, cfg, manifest)
-                    except BaseException:
-                        # Preserve partial work before the container is destroyed. This host-only
-                        # extraction issues no model request and is separately timed.
-                        partial = sandbox.execute("git add -N . && git diff --binary HEAD", 30)
-                        if partial["exit_code"] == 0:
-                            result["patch"] = store.artifact(partial["stdout"].encode())
-                        raise
-                    if result.get("blocked"):
-                        status, reason = "limit", "AEE recovery bound"
-                    if result.get("phase_exhausted"):
-                        # Amendment 1 R-A3/R-A4: the protocol reason
-                        # classifies via classify_halt's explicit
-                        # phase-exhaustion branch (a model outcome).
-                        status, reason = "limit", phase_exhaustion_reason(
-                            result["phase_exhausted"])
+                        provider = make_provider(cfg, store, budget, identity)
+                        provider_created = True
+                        try:
+                            result = execute_attempt(root, tasks[entry["task_id"]], entry["arm"], provider,
+                                                     sandbox, store, identity, cfg, manifest)
+                        except BaseException:
+                            # Preserve partial work before the container is destroyed. This host-only
+                            # extraction issues no model request and is separately timed.
+                            partial = sandbox.execute("git add -N . && git diff --binary HEAD", 30)
+                            if partial["exit_code"] == 0:
+                                result["patch"] = store.artifact(partial["stdout"].encode())
+                            raise
+                        if result.get("blocked"):
+                            status, reason = "limit", "AEE recovery bound"
+                        if result.get("phase_exhausted"):
+                            # Amendment 1 R-A3/R-A4: the protocol reason
+                            # classifies via classify_halt's explicit
+                            # phase-exhaustion branch (a model outcome).
+                            status, reason = "limit", phase_exhaustion_reason(
+                                result["phase_exhausted"])
+                    finally:
+                        if production is not None:
+                            # The exact attempt tree exists only here,
+                            # before teardown.  A failure is named in
+                            # the capture manifest and halts the
+                            # campaign after the terminal event.
+                            try:
+                                capture_repository(
+                                    sandbox, tasks[entry["task_id"]],
+                                    production["preservation_roots"],
+                                    entry["attempt_id"])
+                            except Exception as exc:  # noqa: BLE001
+                                snapshot_error = error_reason(exc)
             except (BudgetExceeded, LimitHit) as e:
                 status, reason = "limit", str(e)
             except AttemptWallExpiredError:
@@ -2309,6 +2369,13 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                     and event["halt_class"] == "premise_equipment"
                     and transport_halt(store, identity, reason)):
                 capture_transport_bundle(store, identity, cfg, reason)
+            if production is not None:
+                _capture_production_attempt(
+                    production, store, manifest, entry,
+                    tasks[entry["task_id"]],
+                    [e for e in store.events("attempts")
+                     if e["attempt_id"] == entry["attempt_id"]][-1],
+                    snapshot_error=snapshot_error)
             if event is not None and event["behavior"] == HALT_STUDY:
                 break
     return store.events("attempts")

@@ -41,10 +41,18 @@ from .store import canonical, read_json, sha, utc, write_json
 VENUE_PARENT = Path("/var/lib/runner")
 PROGRAM_ROOT = VENUE_PARENT / "spec-kit-aee-benchmark-production"
 REGISTERED_ROOTS = {
-    "L-A": {"copy_root": str(PROGRAM_ROOT / "wave-la-copies"),
-            "ledger_root": str(PROGRAM_ROOT / "ledger")},
-    "L-B": {"copy_root": str(PROGRAM_ROOT / "wave-lb-copies"),
-            "ledger_root": str(PROGRAM_ROOT / "ledger")},
+    wave: {"copy_root": str(PROGRAM_ROOT / f"wave-{slug}-copies"),
+           "ledger_root": str(PROGRAM_ROOT / "ledger"),
+           # Preservation is three separate roots per wave, never one
+           # store with labels: arm-labeled raw evidence, blinded
+           # scoring bundles, and the arm key that joins them.  Path
+           # separation is what code can establish; a different
+           # custodian/account for the arm key is an owner ruling,
+           # not something a directory name proves.
+           "raw_root": str(PROGRAM_ROOT / f"wave-{slug}-raw"),
+           "blinded_root": str(PROGRAM_ROOT / f"wave-{slug}-blinded"),
+           "arm_key_root": str(PROGRAM_ROOT / f"wave-{slug}-arm-key")}
+    for wave, slug in (("L-A", "la"), ("L-B", "lb"))
 }
 MANIFESTS = {"L-A": "manifest.json", "L-B": "manifest-lb.json"}
 RECORD_NAME = "staging-record.json"

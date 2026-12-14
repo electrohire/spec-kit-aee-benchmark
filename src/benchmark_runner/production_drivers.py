@@ -54,6 +54,8 @@ from urllib.parse import urlparse
 from .preflight import PAIR_D_RECIPE
 from .production_isolation import validate_pair_d_fingerprint
 from .production_ledger import LedgerError
+from .production_preservation import (
+    validate_preservation_roots, verify_campaign_captures)
 from .serving import LOOPBACK_LOCAL_BASE_URL
 from .store import Store, canonical, sha
 
@@ -266,6 +268,7 @@ def run_campaign(
     emit: Callable[[str], None] = print,
     clock: Callable[[], float] | None = None,
     heartbeat_seconds: float | None = 300,
+    preservation_verifier: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Run one production freeze as one sequential long job.
 
@@ -282,6 +285,11 @@ def run_campaign(
         raise DriverError(
             "the long-job driver runs declared production manifests only; "
             "a non-production manifest takes the ordinary runner route")
+    # No roots, no campaign: the runner captures every terminal
+    # attempt under them, and the summary below re-hashes those
+    # captures before it can call the wave complete.
+    preservation_roots = validate_preservation_roots(
+        cfg.get("production_preservation_roots"))
     clusters = schedule_clusters(manifest)
     order = {cluster: i for i, (cluster, _) in enumerate(clusters)}
     cluster_of = {e["attempt_id"]: cluster
@@ -353,7 +361,11 @@ def run_campaign(
     state["clusters_done"] = sum(
         1 for _, entries in clusters
         if all(e["attempt_id"] in terminal for e in entries))
-    complete = state["attempts_done"] == total_attempts
+    captures = list((preservation_verifier or verify_campaign_captures)(
+        manifest, attempts, preservation_roots))
+    complete = state["attempts_done"] == total_attempts \
+        and len(captures) == total_attempts \
+        and not any(row["missing"] for row in captures)
     progress("campaign complete" if complete else
              "campaign returned incomplete; verdicts are in the store")
     return _seal({
@@ -367,6 +379,9 @@ def run_campaign(
         "attempts_total": total_attempts,
         "complete": complete,
         "fingerprints": fingerprints,
+        "preservation_roots": {k: str(v)
+                               for k, v in preservation_roots.items()},
+        "preservation_captures": captures,
         "attempts": attempts,
     })
 
