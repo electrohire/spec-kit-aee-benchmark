@@ -115,12 +115,31 @@ _HIDDEN_FIELDS = {
 }
 _FORBIDDEN_KEY_PARTS = ("password", "secret", "api_key", "apikey", "credential", "private_key")
 
+# Decision 39: the minimal L-10 dynamic_credentials stub, image only,
+# identical for every arm, no credential machinery.  Its filename is
+# credential-like, so pinning the harness tools/ tree in a freeze
+# false-positived the key guard above (candidate assembly run
+# 49288109554).  The sole allowance is this exact path, in a harness
+# file-hash map named by the caller, carrying exactly this pinned
+# SHA-256 -- the digest tools/fleet_images/manifest-lb.json records
+# for the stub.  This module is pure (no I/O), so the pin is a
+# constant here and a test holds it equal to the manifest and the
+# file.  Any other value, path, or location still refuses.
+_L10_STUB_PATH = "tools/fleet_images/l10-dynamic-credentials-stub.py"
+_L10_STUB_SHA256 = "afec14fd4812bfc725d5744cf77b6e674807af62724e78bbc9fd5df1e5ae8318"
+
 
 def _fail(message: str) -> None:
     raise ProductionFreezeError(message)
 
 
-def _check_json(value: Any, where: str = "spec") -> None:
+def _check_json(value: Any, where: str = "spec", *,
+                _stub_file_maps: frozenset = frozenset(),
+                _path: tuple | None = None) -> None:
+    # ``_path`` is the exact key/index tuple, never the dotted display
+    # string: a key containing dots must not spoof a file-hash map.
+    if _path is None:
+        _path = (where,)
     if value is None or isinstance(value, (str, bool)):
         return
     if isinstance(value, int):
@@ -131,7 +150,8 @@ def _check_json(value: Any, where: str = "spec") -> None:
         return
     if isinstance(value, list):
         for i, item in enumerate(value):
-            _check_json(item, f"{where}[{i}]")
+            _check_json(item, f"{where}[{i}]", _stub_file_maps=_stub_file_maps,
+                        _path=_path + (i,))
         return
     if isinstance(value, dict):
         for key, item in value.items():
@@ -140,9 +160,12 @@ def _check_json(value: Any, where: str = "spec") -> None:
             lowered = key.lower()
             if key in _HIDDEN_FIELDS:
                 _fail(f"{where}.{key}: hidden grader material must not enter a freeze")
-            if any(part in lowered for part in _FORBIDDEN_KEY_PARTS):
+            if any(part in lowered for part in _FORBIDDEN_KEY_PARTS) and not (
+                    _path in _stub_file_maps and key == _L10_STUB_PATH
+                    and item == _L10_STUB_SHA256):
                 _fail(f"{where}.{key}: credential-like fields must not enter a freeze")
-            _check_json(item, f"{where}.{key}")
+            _check_json(item, f"{where}.{key}", _stub_file_maps=_stub_file_maps,
+                        _path=_path + (key,))
         return
     _fail(f"{where} is not JSON data ({type(value).__name__})")
 
@@ -185,7 +208,16 @@ def _sha256(value: Any, where: str) -> str:
 
 def deterministic_json(value: Any) -> str:
     """Pretty JSON with sorted keys and a trailing newline; no I/O."""
-    _check_json(value, "value")
+    # Only a freeze (or a pre-GPU candidate carrying one) names the
+    # harness file-hash map the Decision 39 stub pin may sit in; any
+    # other value keeps the unqualified credential-key refusal.
+    kind = value.get("kind") if isinstance(value, dict) else None
+    kind = kind if isinstance(kind, str) else None
+    stub_maps = {"production_freeze": frozenset({("value", "files")}),
+                 "pre_gpu_freeze_candidate":
+                     frozenset({("value", "freeze", "files")})}.get(
+                         kind, frozenset())
+    _check_json(value, "value", _stub_file_maps=stub_maps)
     return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False,
                       allow_nan=False) + "\n"
 
@@ -559,7 +591,7 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
     gaps rather than a silently runnable freeze.
     """
     spec = _mapping(copy.deepcopy(spec), "spec")
-    _check_json(spec)
+    _check_json(spec, _stub_file_maps=frozenset({("spec", "harness", "files")}))
     _required(spec, ("wave_id", "seed", "clusters", "arm_orders", "harness",
                      "serving", "runner_config", "caps", "allocation", "gates"), "spec")
     wave_id = spec["wave_id"]
@@ -824,7 +856,10 @@ def build_pre_gpu_freeze_candidate(spec: dict[str, Any]) -> dict[str, Any]:
 def verify_production_freeze(freeze: dict[str, Any]) -> dict[str, Any]:
     """Recompute the freeze hash; raise on any modification.  No I/O."""
     freeze = _mapping(freeze, "freeze")
-    _check_json(freeze, "freeze")
+    # The built freeze carries the same harness file-hash map at
+    # freeze.files, so verification allows the same exact stub pin.
+    _check_json(freeze, "freeze",
+                _stub_file_maps=frozenset({("freeze", "files")}))
     freeze_id = _sha256(freeze.get("freeze_id"), "freeze.freeze_id")
     body = {k: v for k, v in freeze.items() if k != "freeze_id"}
     if sha(canonical(body)) != freeze_id:
