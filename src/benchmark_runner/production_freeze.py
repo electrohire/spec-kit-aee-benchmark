@@ -905,7 +905,9 @@ def _absolute_path(value: str, where: str) -> str:
 
 def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_path: str,
                           harness_root: str, serve_record_path: str | None = None,
-                          runner_executable: str = "python3") -> str:
+                          runner_executable: str = "python3",
+                          max_clusters: int | None = None,
+                          max_new_attempts: int | None = None) -> str:
     """Render (never run) a fail-closed campaign script.
 
     The script refuses an existing store, requires the freeze ID as its
@@ -930,6 +932,16 @@ def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_pat
                   "the per-cluster Pair D fingerprint reads its "
                   "launch-side fields from the serve record")
         serve_record_path = _absolute_path(serve_record_path, "serve_record_path")
+    for name, value in (("max_clusters", max_clusters),
+                        ("max_new_attempts", max_new_attempts)):
+        if value is not None and (type(value) is not int or value <= 0):
+            _fail(f"{name} must be a positive integer")
+    if max_clusters is not None and max_new_attempts is not None:
+        _fail("name max_clusters or max_new_attempts, not both")
+    segmented = max_clusters is not None or max_new_attempts is not None
+    segment_flag = (f" --max-clusters {max_clusters}" if max_clusters
+                    else f" --max-new-attempts {max_new_attempts}"
+                    if max_new_attempts else "")
     attempts = len(freeze["schedule"])
     clusters = len(freeze["tasks"]["tasks"])
     lines = [
@@ -947,9 +959,21 @@ def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_pat
         '  echo "usage: $0 <exact freeze_id>" >&2; exit 2; fi',
         'progress 1 "checking freeze and store"',
         'if [ ! -f "$FREEZE_PATH" ]; then echo "freeze file missing: $FREEZE_PATH" >&2; exit 2; fi',
-        'if [ -e "$STORE_PATH" ] || [ -L "$STORE_PATH" ]; then',
-        '  echo "refusing existing store: $STORE_PATH" >&2; exit 2; fi',
     ]
+    if segmented:
+        # Resume-safe: an existing store is admitted only with its
+        # freeze.json; the runner refuses unless it equals this
+        # manifest exactly, before any reservation.
+        lines += [
+            'if [ -L "$STORE_PATH" ]; then echo "refusing symlinked store" >&2; exit 2; fi',
+            'if [ -e "$STORE_PATH" ] && [ ! -f "$STORE_PATH/freeze.json" ]; then',
+            '  echo "refusing existing store without freeze.json" >&2; exit 2; fi',
+        ]
+    else:
+        lines += [
+            'if [ -e "$STORE_PATH" ] || [ -L "$STORE_PATH" ]; then',
+            '  echo "refusing existing store: $STORE_PATH" >&2; exit 2; fi',
+        ]
     if not freeze["production_eligible"]:
         lines += [
             'progress 2 "production ineligible; refusing to run"',
@@ -961,7 +985,7 @@ def build_campaign_script(freeze: dict[str, Any], *, freeze_path: str, store_pat
             f'progress 2 "running {attempts} scheduled attempts in frozen order, Pair D fingerprint before each cluster"',
             f'SERVE_RECORD_PATH={shlex.quote(serve_record_path)}',
             'if [ ! -f "$SERVE_RECORD_PATH" ]; then echo "serve record missing: $SERVE_RECORD_PATH" >&2; exit 2; fi',
-            f'{shlex.quote(runner_executable)} "$HARNESS_ROOT/tools/production_campaign.py" --root "$HARNESS_ROOT" campaign "$FREEZE_PATH" "$STORE_PATH" --serve-record "$SERVE_RECORD_PATH"',
+            f'{shlex.quote(runner_executable)} "$HARNESS_ROOT/tools/production_campaign.py" --root "$HARNESS_ROOT" campaign "$FREEZE_PATH" "$STORE_PATH" --serve-record "$SERVE_RECORD_PATH"{segment_flag}',
             'progress 3 "runner returned; verdicts must be read from the store, not this wrapper"',
             'echo "CAMPAIGN_SCRIPT_DONE payload_exit_code=0"',
         ]

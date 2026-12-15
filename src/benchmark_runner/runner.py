@@ -2113,7 +2113,8 @@ def _capture_production_attempt(production, store, manifest, entry, task,
     return record
 
 
-def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
+def run(root, manifest, output, arm=None, smoke=False, before_attempt=None,
+        max_new_attempts=None):
     # before_attempt, when given, is called with the schedule entry
     # immediately before that attempt's reservation and started
     # event -- the production long-job driver's per-cluster Pair D
@@ -2121,6 +2122,9 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
     # no reservation, no started event, and no provider for the
     # cluster it refused.  Attempts already terminal or pre-skipped
     # never reach it.
+    if max_new_attempts is not None and (type(max_new_attempts) is not int
+                                         or max_new_attempts <= 0):
+        raise ValueError("max_new_attempts must be a positive integer")
     verify_freeze(root, manifest)
     production = _production_context(manifest)
     validate_live(manifest, smoke)
@@ -2179,6 +2183,7 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                         root, task, store, cfg, manifest)
             return "proceed" if construction_state[setup_key] else "skip"
 
+        new_attempts = 0
         for entry in manifest["schedule"]:
             if arm and arm != entry["arm"]:
                 continue
@@ -2208,6 +2213,12 @@ def run(root, manifest, output, arm=None, smoke=False, before_attempt=None):
                     if event is not None and event["behavior"] == HALT_STUDY:
                         break
                 continue
+            # Decision 62 native segment bound: stop only between
+            # attempts. Already-recorded entries (including a started
+            # attempt, which halts above) never consume the bound.
+            if max_new_attempts is not None and new_attempts >= max_new_attempts:
+                break
+            new_attempts += 1
             if entry["arm"] in REPAIR_DEPENDENT_ARMS and not diagnostic_available(
                     store, manifest, tasks[entry["task_id"]]):
                 # Pre-skip BEFORE any attempt-start event: the task's

@@ -40,6 +40,9 @@ def parser() -> argparse.ArgumentParser:
                           help="stand-up serve record JSON (launch-side fields)")
     campaign.add_argument("--endpoint", default=LOOPBACK_LOCAL_BASE_URL)
     campaign.add_argument("--heartbeat-seconds", type=float, default=300)
+    bound = campaign.add_mutually_exclusive_group()
+    bound.add_argument("--max-clusters", type=int)
+    bound.add_argument("--max-new-attempts", type=int)
     smoke = sub.add_parser("smoke", help="one ledger-reserved development smoke")
     smoke.add_argument("manifest", type=Path)
     smoke.add_argument("output", type=Path)
@@ -60,8 +63,10 @@ def main(argv=None, *, campaign_fn=run_campaign,
             record = campaign_fn(
                 args.root, manifest, args.output,
                 serve_record=args.serve_record, endpoint=args.endpoint,
-                heartbeat_seconds=args.heartbeat_seconds or None)
-            code = 0 if record["complete"] else 2
+                heartbeat_seconds=args.heartbeat_seconds or None,
+                max_clusters=args.max_clusters,
+                max_new_attempts=args.max_new_attempts)
+            code = 0 if record["complete"] or record.get("segment_complete") else 2
             record = {k: v for k, v in record.items() if k != "attempts"}
         else:
             ledger = ProductionLedger(read_json(args.allocation),
