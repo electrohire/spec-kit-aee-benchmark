@@ -269,6 +269,8 @@ def run_campaign(
     clock: Callable[[], float] | None = None,
     heartbeat_seconds: float | None = 300,
     preservation_verifier: Callable[..., Any] | None = None,
+    max_clusters: int | None = None,
+    max_new_attempts: int | None = None,
 ) -> dict[str, Any]:
     """Run one production freeze as one sequential long job.
 
@@ -296,6 +298,28 @@ def run_campaign(
                    for cluster, entries in clusters for e in entries}
     index_of = {e["attempt_id"]: i for i, e in enumerate(manifest["schedule"])}
     total_clusters, total_attempts = len(clusters), len(manifest["schedule"])
+    for name, value in (("max_clusters", max_clusters),
+                        ("max_new_attempts", max_new_attempts)):
+        if value is not None and (type(value) is not int or value <= 0):
+            raise DriverError(f"{name} must be a positive integer")
+    if max_clusters is not None and max_new_attempts is not None:
+        raise DriverError("name max_clusters or max_new_attempts, not both")
+    # Initial terminal state, read without creating a store, so a
+    # cluster segment bounds exactly the remaining attempts of the
+    # next clusters and resume re-fingerprints the current cluster.
+    initial_events = (Store(output).events("attempts")
+                      if (Path(output) / "attempts.jsonl").exists() else [])
+    initial_terminal = {e["attempt_id"] for e in initial_events
+                        if e.get("status") not in (None, "started")}
+    segment_clusters: list[str] = []
+    bound = max_new_attempts
+    if max_clusters is not None:
+        remaining = [(c, [e for e in entries
+                           if e["attempt_id"] not in initial_terminal])
+                     for c, entries in clusters]
+        remaining = [(c, e) for c, e in remaining if e][:max_clusters]
+        segment_clusters = [c for c, _ in remaining]
+        bound = sum(len(e) for _, e in remaining) or None
     state = {"clusters_done": 0, "attempts_done": 0, "current": "starting"}
     fingerprints: list[dict[str, Any]] = []
     admitted: set[str] = set()
@@ -348,8 +372,9 @@ def run_campaign(
     try:
         if run_fn is None:
             from .runner import run as run_fn  # deferred: runner is heavy
+        kwargs = {} if bound is None else {"max_new_attempts": bound}
         attempts = list(run_fn(root, manifest, output,
-                               before_attempt=before_attempt))
+                               before_attempt=before_attempt, **kwargs))
     finally:
         stop.set()
         if thread is not None:
@@ -366,8 +391,16 @@ def run_campaign(
     complete = state["attempts_done"] == total_attempts \
         and len(captures) == total_attempts \
         and not any(row["missing"] for row in captures)
+    newly_terminal = len(terminal - initial_terminal)
+    # A segment is complete only when its exact bound became terminal
+    # with captures; a halt, probe block, or short return is neither
+    # segment-complete nor wave-complete.
+    segment_complete = bound is not None and newly_terminal == bound \
+        and len(captures) == state["attempts_done"] \
+        and not any(row["missing"] for row in captures)
     progress("campaign complete" if complete else
-             "campaign returned incomplete; verdicts are in the store")
+             "segment complete; wave remains incomplete" if segment_complete
+             else "campaign returned incomplete; verdicts are in the store")
     return _seal({
         "kind": "production_campaign",
         "freeze_id": manifest.get("freeze_id"),
@@ -378,6 +411,10 @@ def run_campaign(
         "attempts_done": state["attempts_done"],
         "attempts_total": total_attempts,
         "complete": complete,
+        "segment_complete": segment_complete,
+        "segment_bound_new_attempts": bound,
+        "segment_clusters": segment_clusters,
+        "segment_newly_terminal": newly_terminal,
         "fingerprints": fingerprints,
         "preservation_roots": {k: str(v)
                                for k, v in preservation_roots.items()},
