@@ -91,8 +91,11 @@ class FakeDocker:
     def __init__(self, base, *, suite=0, apply=0, inspect=None):
         self.calls, self.base, self.suite, self.apply = [], base, suite, apply
         self.inspect = inspect or {
-            "Id": "b" * 64, "Image": "sha256:" + "e" * 64, "Mounts": [],
-            "HostConfig": {"NetworkMode": "none", "CapDrop": ["ALL"],
+            "Id": "b" * 64, "Image": "sha256:" + "e" * 64, "Mounts": [{"Type": "tmpfs", "Destination": "/tmp", "Source": "", "RW": True}],
+            "HostConfig": {"StorageOpt": {"size": "2147483648"},
+                           "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=1073741824"},
+                           "Ulimits": [{"Name": "fsize", "Soft": 1073741824, "Hard": 1073741824}],
+                           "LogConfig": {"Type": "json-file", "Config": {"max-size": "16m", "max-file": "1"}}, "NetworkMode": "none", "CapDrop": ["ALL"],
                            "SecurityOpt": ["no-new-privileges:true"]}}
 
     def __call__(self, argv, **kwargs):
@@ -231,7 +234,7 @@ def test_grade_in_image_cp_only_isolated_exact_command(staged, tmp_path):
     assert grade["resolved"] is True and grade["suite_exit_code"] == 0
     assert grade["grader"] == "fleet_repo_suite_in_image"
     assert grade["sandbox_image"] == IMAGE
-    assert grade["isolation_evidence"]["mounts"] == []
+    assert [m["type"] for m in grade["isolation_evidence"]["mounts"]] == ["tmpfs"]
     assert grade["isolation_evidence"]["network_mode"] == "none"
     run = docker.of("run")[0]
     for flag in ("--network=none", "--cap-drop=ALL",

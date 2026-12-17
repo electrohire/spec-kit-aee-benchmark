@@ -8,14 +8,28 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from .disk_caps import (EXEC_STREAM_BYTES, RUNTIME_DISK_CAPS, check_bytes,
+                        docker_cap_args, inspect_cap_failures)
+
 
 def docker_args(image, name):
     if not re.fullmatch(r"[^\s]+@sha256:[a-f0-9]{64}", image):
         raise ValueError("solver image must be pinned by registry digest")
     return ["docker", "run", "-d", "--rm", "--name", name, "--network=none",
             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256",
-            "--memory=8g", "--cpus=4", "--workdir=/testbed", "--entrypoint=/bin/sh",
+            "--memory=8g", "--cpus=4", *docker_cap_args(),
+            "--workdir=/testbed", "--entrypoint=/bin/sh",
             image, "-c", "sleep infinity"]
+
+
+def _exec_result(result):
+    for stream in ("stdout", "stderr"):
+        value = getattr(result, stream) or b""
+        size = len(value) if isinstance(value, bytes) else len(str(value).encode())
+        check_bytes(f"container exec {stream}", size, EXEC_STREAM_BYTES)
+    return {"exit_code": result.returncode,
+            "stdout": _decode(result.stdout),
+            "stderr": _decode(result.stderr)}
 
 
 def _decode(value):
@@ -38,6 +52,8 @@ def container_evidence(inspect, image):
         "mounts": [{"source": m.get("Source"), "destination": m.get("Destination"),
                     "type": m.get("Type"), "rw": m.get("RW")}
                    for m in (inspect.get("Mounts") or [])],
+        "runtime_disk_caps": dict(RUNTIME_DISK_CAPS),
+        "disk_cap_failures": inspect_cap_failures(inspect),
     }
 
 
@@ -62,11 +78,17 @@ class DockerSandbox:
         self._run(docker_args(self.image, self.name), check=True, capture_output=True, timeout=120)
         try:
             details = self._inspect()
-            if details["Mounts"] or details["HostConfig"]["NetworkMode"] != "none":
-                raise RuntimeError("isolation verification failed")
+            failures = inspect_cap_failures(details)
+            if details["HostConfig"]["NetworkMode"] != "none":
+                failures.append("network is not none")
+            if failures:
+                raise RuntimeError("isolation verification failed: "
+                                   + "; ".join(failures))
             self.isolation_evidence = container_evidence(details, self.image)
             self.details = {"image_id": details["Image"], "image": self.image,
-                            "mounts": [], "network": "none"}
+                            "mounts": self.isolation_evidence["mounts"],
+                            "runtime_disk_caps": dict(RUNTIME_DISK_CAPS),
+                            "network": "none"}
             return self
         except BaseException:
             self.__exit__()
@@ -75,9 +97,7 @@ class DockerSandbox:
     def execute(self, command, timeout=60):
         result = self._run(["docker", "exec", self.name, "bash", "-lc", command],
                            capture_output=True, timeout=timeout)
-        return {"exit_code": result.returncode,
-                "stdout": _decode(result.stdout),
-                "stderr": _decode(result.stderr)}
+        return _exec_result(result)
 
     def copy_in(self, source, destination):
         """One explicit ``docker cp`` into the container; never a mount.
@@ -218,15 +238,12 @@ class FleetContainerSandbox(DockerSandbox):
         result = self._run(
             ["docker", "exec", "--workdir", "/testbed", self.name,
              "bash", "-lc", command], capture_output=True, timeout=timeout)
-        return {"exit_code": result.returncode,
-                "stdout": _decode(result.stdout),
-                "stderr": _decode(result.stderr)}
+        return _exec_result(result)
 
     def _checked_evidence(self):
         evidence = container_evidence(self._inspect(), self.image)
         failures = []
-        if evidence["mounts"]:
-            failures.append(f"mounts present: {evidence['mounts']}")
+        failures.extend(evidence["disk_cap_failures"])
         if evidence["network_mode"] != "none":
             failures.append(f"network_mode is {evidence['network_mode']!r}")
         if "ALL" not in evidence["cap_drop"]:
@@ -281,9 +298,10 @@ class FleetContainerSandbox(DockerSandbox):
                 "image": self.image,
                 "image_id": self.isolation_evidence["image_id"],
                 "container_id": self.isolation_evidence["container_id"],
-                "mounts": [],
+                "mounts": self.isolation_evidence["mounts"],
+                "runtime_disk_caps": dict(RUNTIME_DISK_CAPS),
                 "network": "none",
-                "transfer": "docker cp (no mounts)",
+                "transfer": "docker cp (no host mounts; capped /tmp tmpfs)",
                 "container_tree": FLEET_CONTAINER_TREE,
                 "isolation_evidence": self.isolation_evidence,
             }

@@ -565,6 +565,9 @@ def _evidence_failures(evidence: Any) -> list[str]:
         failures.append("evidence must list mounts")
         mounts = []
     for mount in mounts:
+        if isinstance(mount, Mapping) and mount.get("type") == "tmpfs" \
+                and mount.get("destination") == "/tmp":
+            continue  # Decision 72 capped tmpfs; no host filesystem
         if not isinstance(mount, Mapping) \
                 or mount.get("destination") not in _ALLOWED_MOUNTS:
             failures.append(f"mount outside the attempt trees: {mount!r}")
@@ -632,8 +635,12 @@ def production_sandbox_gate(details: Mapping[str, Any] | str,
     failures = []
     if details.get("network") != "none":
         failures.append("sandbox network is not none")
-    if details.get("mounts") != []:
-        failures.append("docker sandbox mounts are not proven empty")
+    mounts = details.get("mounts")
+    if not isinstance(mounts, list) or any(
+            not isinstance(m, Mapping) or m.get("type") != "tmpfs"
+            or m.get("destination") != "/tmp" for m in mounts):
+        failures.append("docker sandbox host mounts are not proven empty "
+                        "(only the capped /tmp tmpfs is allowed)")
     try:
         _validate_digest_image(details.get("image"), "sandbox")
     except ValueError as exc:
