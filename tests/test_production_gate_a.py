@@ -226,7 +226,7 @@ def campaign_manifest():
                 for t, c in (("T-1", "L-24"), ("T-2", "L-09"))
                 for arm in ("baseline", "spec_kit")]
     return {"freeze_id": "f" * 64, "harness_commit": "c" * 40,
-            "config": {"production": True, "wave_id": "L-A",
+            "config": {"production": True, "wave_id": "L-A", "chat_template_kwargs": {"preserve_thinking": True},
                        "production_preservation_roots": {
                            "raw_root": "/var/lib/runner/spec-kit-aee-benchmark-production/wave-la-raw",
                            "blinded_root": "/var/lib/runner/spec-kit-aee-benchmark-production/wave-la-blinded",

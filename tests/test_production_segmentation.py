@@ -12,8 +12,9 @@ from benchmark_runner.store import Store
 from test_production_freeze import spec
 from test_production_gate_a import ARGV, CLOCK, allocation, campaign_manifest, fake_captures, metadata
 
-SERVE = {"preserve_thinking": True, "grammar": False,
+SERVE = {"grammar": False,
          "max_input_tokens": 57344, "max_output_tokens": 8192}
+REQUEST = {"chat_template_kwargs": {"preserve_thinking": True}}
 
 
 def resumable_fake(root, manifest, output, before_attempt=None,
@@ -90,15 +91,16 @@ def test_segment_script_resume_safe():
 
 def test_fingerprint_duration_and_dual_smokes():
     source = lambda: (metadata(), ARGV)  # noqa: E731
-    assert fingerprint_record(serve_record=SERVE, source=source,
+    assert fingerprint_record(serve_record=SERVE, request_config=REQUEST, source=source,
                               emit=lambda s: None, clock=CLOCK)["admitted"]
     now = [1797000000.0]
     record = duration_proof(
-        serve_record=SERVE, hours=2, heartbeat_seconds=3600, source=source,
+        serve_record=SERVE, request_config=REQUEST, hours=2, heartbeat_seconds=3600, source=source,
         emit=lambda s: None, clock=lambda: now[0],
         sleep=lambda s: now.__setitem__(0, now[0] + s))
     assert record["ok"] and record["heartbeats"] == 2 and record["model_calls"] == 0
-    smokes = [{"smoke_id": x, "manifest": {}, "output": x} for x in "ab"]
+    smokes = [{"smoke_id": x, "manifest": {"config": dict(REQUEST)},
+                   "output": x} for x in "ab"]
     got = dual_smokes(".", smokes, None, serve_record=SERVE,
                       fingerprint_source=source,
                       smoke_fn=lambda *a, **k: {"ok": True},

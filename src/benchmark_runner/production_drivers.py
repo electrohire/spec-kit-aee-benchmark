@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
-from .preflight import PAIR_D_RECIPE
+from .preflight import PAIR_D_RECIPE, preserve_thinking_provenance
 from .production_isolation import validate_pair_d_fingerprint
 from .production_ledger import LedgerError
 from .production_preservation import (
@@ -72,8 +72,9 @@ __all__ = [
 ]
 
 PRODUCTION_WAVES = ("L-A", "L-B", "P")
-_SERVE_FIELDS = ("preserve_thinking", "grammar",
-                 "max_input_tokens", "max_output_tokens")
+# Launch-side only.  preserve_thinking is request-side (Decision
+# 64) and is never read from a serve record.
+_SERVE_FIELDS = ("grammar", "max_input_tokens", "max_output_tokens")
 
 
 class DriverError(RuntimeError):
@@ -194,6 +195,7 @@ def collect_pair_d_fingerprint(
     *,
     http_get: Callable[[str], Any] | None = None,
     argv_source: Callable[[int], Sequence[str]] | None = None,
+    request_config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """``(metadata, argv)`` for ``validate_pair_d_fingerprint``.
 
@@ -249,6 +251,10 @@ def collect_pair_d_fingerprint(
             serve = {}
     for field in _SERVE_FIELDS:
         metadata[field] = serve.get(field)
+    provenance = preserve_thinking_provenance(
+        dict(request_config) if isinstance(request_config, Mapping) else None)
+    metadata["preserve_thinking"] = True if provenance else None
+    metadata["preserve_thinking_provenance"] = provenance
     port = urlparse(endpoint).port
     argv = list((argv_source or listener_argv)(port)) if port else []
     return metadata, argv
@@ -324,7 +330,8 @@ def run_campaign(
     fingerprints: list[dict[str, Any]] = []
     admitted: set[str] = set()
     source = fingerprint_source or (
-        lambda cluster: collect_pair_d_fingerprint(endpoint, serve_record))
+        lambda cluster: collect_pair_d_fingerprint(
+            endpoint, serve_record, request_config=cfg))
 
     def progress(message: str) -> None:
         emit(f"[{_stamp(clock)}] production-campaign "
@@ -346,7 +353,8 @@ def run_campaign(
                 metadata, argv = supplied.get("metadata"), supplied.get("argv") or ()
             else:
                 metadata, argv = supplied
-            record = validate_pair_d_fingerprint(metadata, argv, endpoint=endpoint)
+            record = validate_pair_d_fingerprint(
+                metadata, argv, endpoint=endpoint, request_config=cfg)
             fingerprints.append({"cluster_id": cluster, **record})
             if not record["admitted"]:
                 progress(f"Pair D fingerprint {record['status']} for "
@@ -556,6 +564,12 @@ def run_smoke_manifest(
         raise DriverError(
             "a production smoke is one separately frozen "
             "development_smoke attempt")
+    if (cfg.get("production") is True or cfg.get("wave_id") in ("L-A", "L-B")) \
+            and preserve_thinking_provenance(dict(cfg)) is None:
+        raise DriverError(
+            "production smoke config must carry request-side "
+            "chat_template_kwargs exactly {'preserve_thinking': True} "
+            "(Decision 64), inherited from its freeze")
     if cfg.get("production") is True and cfg.get("production_smoke_id") != smoke_id:
         raise DriverError("production smoke manifest production_smoke_id "
                           "must name the driver reservation exactly")

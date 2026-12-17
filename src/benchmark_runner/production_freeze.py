@@ -27,7 +27,8 @@ from typing import Any
 from .arms import ALL_ARMS, LETTER_ARMS, verifier_provenance_of
 from .experiment import ordered_schedule
 from .fleet import validate_fleet_task
-from .preflight import PAIR_D_RECIPE
+from .preflight import (PAIR_D_CHAT_TEMPLATE_KWARGS, PAIR_D_RECIPE,
+                        preserve_thinking_provenance)
 from .production_ledger import (PROGRAM_ONLY, LedgerError,
                                 decision_26_allocation,
                                 validate_allocation_config)
@@ -395,9 +396,12 @@ def decision_47_smoke_plan(clusters: list[dict[str, Any]], *,
 
 
 def decision_49_runner_config(wave_id: str) -> dict[str, Any]:
-    """L-0 runner config carried unchanged to L-A/L-B (Decision 49).
+    """L-0 runner config for L-A/L-B (Decision 49, amended 64).
 
-    Per-wave budget text only; it grants no window and passes no G3.
+    Decision 64 breaks "unchanged" in one named key: request-side
+    ``chat_template_kwargs {preserve_thinking: true}``, which L-0
+    never sent.  Per-wave budget text only besides; it grants no
+    window and passes no G3.
     """
     if wave_id not in ("L-A", "L-B"):
         _fail("Decision 49 runner config is Study L L-A/L-B only")
@@ -409,6 +413,7 @@ def decision_49_runner_config(wave_id: str) -> dict[str, Any]:
         "context": recipe["context_size"],
         "max_input_tokens": recipe["max_input_tokens"],
         "max_output_tokens": recipe["max_output_tokens"],
+        "chat_template_kwargs": dict(PAIR_D_CHAT_TEMPLATE_KWARGS),
         "timeout_seconds": 7200, "max_calls": 120,
         "max_recovery_rounds": 2, "global_cap_usd": 100,
         "attempt_cap_usd": 25, "price_snapshot_id": "local-inference",
@@ -665,6 +670,10 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
                        "prices", "transport"), "spec.runner_config")
     if config["provider_backend"] != "local":
         _fail("production freezes are local-serving only; a paid backend needs its own ruling")
+    if wave_id in ("L-A", "L-B") and preserve_thinking_provenance(config) is None:
+        _fail("spec.runner_config must carry request-side "
+              "chat_template_kwargs exactly {'preserve_thinking': True} "
+              "(Decision 64); missing, false, or extra keys refuse")
     if config["model"] != serving["alias"] or config["local_base_url"] != serving["endpoint"]:
         _fail("runner_config model/endpoint must match the serving identity")
     for key in ("context", "max_input_tokens", "max_output_tokens",
@@ -868,6 +877,10 @@ def verify_production_freeze(freeze: dict[str, Any]) -> dict[str, Any]:
         _fail("not a production freeze")
     if freeze.get("production_eligible") != (not freeze.get("production_gaps")):
         _fail("production_eligible disagrees with production_gaps")
+    if freeze["wave_id"] in ("L-A", "L-B") and \
+            preserve_thinking_provenance(freeze.get("config")) is None:
+        _fail("Study L freeze config lacks exact request-side "
+              "chat_template_kwargs {'preserve_thinking': True} (Decision 64)")
     return freeze
 
 

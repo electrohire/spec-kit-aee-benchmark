@@ -18,6 +18,7 @@ Three checks the probe test built by hand, made permanent:
   on the measured path is byte-identical across their range;
   a differing measured-path file refuses the pooling, named.
 """
+import hashlib
 import json
 import re
 import subprocess
@@ -96,7 +97,48 @@ PAIR_D_RECIPE = {
 }
 
 
-def verify_serving(fingerprint, recipe):
+# Decision 64 (2026-12-16): preserve_thinking is a request-side
+# freeze property, never a launch/serve assertion.  Wave L-0 did
+# not send it (effective template default unproven; the pilot is
+# never pooled with L-A/L-B), so production code requires exactly
+# this mapping in the runner config LocalProvider copies to the wire.
+PAIR_D_CHAT_TEMPLATE_KWARGS = {"preserve_thinking": True}
+
+
+def preserve_thinking_provenance(config):
+    """Provenance for exact request-side preserve_thinking, or None.
+
+    The config hash is SHA-256 of its canonical JSON (the store's
+    canonical form), computed here so a fingerprint cites the exact
+    freeze config it read, not a bare boolean someone staged.
+    """
+    if not isinstance(config, dict):
+        return None
+    kwargs = config.get("chat_template_kwargs")
+    if not isinstance(kwargs, dict) or set(kwargs) != {"preserve_thinking"} \
+            or kwargs["preserve_thinking"] is not True:
+        return None
+    try:
+        body = json.dumps(config, sort_keys=True, ensure_ascii=False,
+                          allow_nan=False).encode()
+    except (TypeError, ValueError):
+        return None
+    return {"source": "request_side_freeze_config",
+            "chat_template_kwargs": dict(PAIR_D_CHAT_TEMPLATE_KWARGS),
+            "config_sha256": hashlib.sha256(body).hexdigest()}
+
+
+def require_preserve_thinking(config, where="runner config"):
+    provenance = preserve_thinking_provenance(config)
+    if provenance is None:
+        raise ValueError(
+            f"{where} must carry request-side chat_template_kwargs "
+            "exactly {'preserve_thinking': True} (Decision 64); "
+            "missing, false, or extra keys refuse")
+    return provenance
+
+
+def verify_serving(fingerprint, recipe, request_config=None):
     """fingerprint: the serving's identity as read back from
     the server itself by the driver (never from the driver's
     own configuration). Every recipe field must match exactly.
@@ -106,8 +148,15 @@ def verify_serving(fingerprint, recipe):
     at zero scored spend."""
     checks = {field: fingerprint.get(field) == want
               for field, want in recipe.items()}
+    provenance = preserve_thinking_provenance(request_config)
+    if recipe.get("preserve_thinking") is True:
+        # A bare fingerprint/serve true proves nothing: only the
+        # request config the provider sends can pass this field.
+        checks["preserve_thinking"] = provenance is not None and \
+            fingerprint.get("preserve_thinking", True) is True
     return {"admitted": all(checks.values()),
             "checks": checks,
+            "preserve_thinking_provenance": provenance,
             "recipe_alias": recipe.get("alias"),
             "fingerprint": {f: fingerprint.get(f) for f in recipe}}
 
