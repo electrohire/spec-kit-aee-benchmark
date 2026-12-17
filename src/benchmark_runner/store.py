@@ -8,6 +8,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .disk_caps import (ARTIFACT_BYTES, EVENT_BYTES, STORE_BYTES,
+                        STREAM_BYTES, check_bytes, tree_bytes)
 from .verified_write import (
     append_bytes_verified,
     write_bytes_verified,
@@ -93,11 +95,15 @@ class Store:
         # Raw sensitive data is never stored by this public-evidence interface.
         if sensitive:
             raise ValueError("sensitive artifacts require a separate local vault")
+        check_bytes("store artifact", len(data), ARTIFACT_BYTES)
         data = redact(data.decode("utf-8", errors="replace")).encode("utf-8")
+        check_bytes("store artifact", len(data), ARTIFACT_BYTES)
         digest = sha(data)
         path = self.root / "objects" / digest[:2] / digest
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
+            check_bytes("store root after artifact",
+                        tree_bytes(self.root) + len(data), STORE_BYTES)
             if data:
                 # Verified write (fleet standard, 2026-10-28): the
                 # object is content-addressed, so a torn first write
@@ -139,7 +145,15 @@ class Store:
         # Verified append (fleet standard, 2026-10-28): fsynced and
         # read back at its exact offset; a torn append rolls back and
         # raises instead of leaving a corrupt tail on the hash chain.
-        append_bytes_verified(self.root / f"{stream}.jsonl", canonical(record) + b"\n")
+        payload = canonical(record) + b"\n"
+        check_bytes("store event record", len(payload), EVENT_BYTES)
+        path = self.root / f"{stream}.jsonl"
+        check_bytes(f"store stream {stream}",
+                    (path.stat().st_size if path.exists() else 0) + len(payload),
+                    STREAM_BYTES)
+        check_bytes("store root after append",
+                    tree_bytes(self.root) + len(payload), STORE_BYTES)
+        append_bytes_verified(path, payload)
 
     def verify_stream(self, stream):
         """Integrity summary for one event stream (FR-7.1).

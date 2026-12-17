@@ -51,6 +51,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .disk_caps import CAPTURE_ITEM_BYTES, CAPTURE_TAR_BYTES, DiskCapError, check_bytes
 from .fleet import is_fleet_task
 from .isolation import FLEET_CONTAINER_TREE
 from .production_ledger import (LedgerError, build_blinded_bundle,
@@ -146,6 +147,10 @@ def _attempt_dir(root: Path, kind: str, attempt_id: str) -> Path:
 def _write_bytes(path: Path, data: bytes) -> None:
     if path.exists() or path.is_symlink():
         raise PreservationError(f"refusing to overwrite {path}")
+    try:
+        check_bytes(f"capture item {path.name}", len(data), CAPTURE_ITEM_BYTES)
+    except DiskCapError as exc:
+        raise PreservationError(str(exc)) from exc
     path.parent.mkdir(parents=True, exist_ok=True)
     if data:
         write_bytes_verified(path, data)
@@ -192,6 +197,11 @@ def capture_repository(sandbox: Any, task: Mapping[str, Any],
     copy_out(SNAPSHOT_IN_CONTAINER, target)
     if target.is_symlink() or not target.is_file() or not target.stat().st_size:
         raise PreservationError(f"repository snapshot did not land: {target}")
+    try:
+        check_bytes("capture repository tar", target.stat().st_size,
+                    CAPTURE_TAR_BYTES)
+    except DiskCapError as exc:
+        raise PreservationError(str(exc)) from exc
     return target
 
 

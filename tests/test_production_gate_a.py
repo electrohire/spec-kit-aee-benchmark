@@ -71,8 +71,11 @@ class FakeDocker:
     def __init__(self, *, inspect=None, head=BASE):
         self.calls, self.head = [], head
         self.inspect = inspect or {
-            "Id": "b" * 64, "Image": "sha256:" + "e" * 64, "Mounts": [],
-            "HostConfig": {"NetworkMode": "none", "CapDrop": ["ALL"],
+            "Id": "b" * 64, "Image": "sha256:" + "e" * 64, "Mounts": [{"Type": "tmpfs", "Destination": "/tmp", "Source": "", "RW": True}],
+            "HostConfig": {"StorageOpt": {"size": "2147483648"},
+                           "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=1073741824"},
+                           "Ulimits": [{"Name": "fsize", "Soft": 1073741824, "Hard": 1073741824}],
+                           "LogConfig": {"Type": "json-file", "Config": {"max-size": "16m", "max-file": "1"}}, "NetworkMode": "none", "CapDrop": ["ALL"],
                            "SecurityOpt": ["no-new-privileges:true"]}}
 
     def __call__(self, argv, **kwargs):
@@ -135,11 +138,11 @@ def test_fleet_container_is_cp_only_and_gate_admitted(tmp_path):
     assert str(sibling) not in flat and "secret" not in flat
     assert docker.of("rm"), "teardown removes the container"
     evidence = sandbox.isolation_evidence
-    assert evidence["mounts"] == [] and evidence["cap_drop"] == ["ALL"]
+    assert [m["type"] for m in evidence["mounts"]] == ["tmpfs"] and evidence["cap_drop"] == ["ALL"]
     assert production_sandbox_gate(sandbox.details, evidence)["ok"]
     # The evidence itself, not just the details shape, passes the gate.
     assert production_sandbox_gate(DIRECTORY, evidence)["ok"]
-    assert sandbox.details["transfer"] == "docker cp (no mounts)"
+    assert "capped /tmp tmpfs" in sandbox.details["transfer"]
 
 
 @pytest.mark.parametrize("mutate", [

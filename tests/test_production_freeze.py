@@ -8,6 +8,7 @@ import hashlib
 
 import pytest
 
+from benchmark_runner.disk_caps import RUNTIME_DISK_CAPS
 from benchmark_runner.production_freeze import (
     REQUIRED_GATES,
     STUDY_P_ARM_IDENTITIES,
@@ -81,7 +82,7 @@ def spec(wave="L-A", *, gates_verified=True):
             "provider_backend": "local", "model": "local-model",
             "local_base_url": "http://127.0.0.1:8080/v1", "context": 65536,
             "max_input_tokens": 57344, "max_output_tokens": 8192,
-            "chat_template_kwargs": {"preserve_thinking": True}, "timeout_seconds": 7200, "max_calls": 120, "max_recovery_rounds": 2, "global_cap_usd": 100,
+            "chat_template_kwargs": {"preserve_thinking": True}, "runtime_disk_caps": dict(RUNTIME_DISK_CAPS), "timeout_seconds": 7200, "max_calls": 120, "max_recovery_rounds": 2, "global_cap_usd": 100,
             "attempt_cap_usd": 25, "price_snapshot_id": "local-inference",
             "price_source": "local", "budget_authorization": "test ruling",
             "prices": {"input": 0.0, "cached_input": 0.0, "output": 0.0},

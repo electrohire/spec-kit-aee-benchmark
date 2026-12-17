@@ -25,6 +25,7 @@ import shlex
 from typing import Any
 
 from .arms import ALL_ARMS, LETTER_ARMS, verifier_provenance_of
+from .disk_caps import RUNTIME_DISK_CAPS
 from .experiment import ordered_schedule
 from .fleet import validate_fleet_task
 from .preflight import (PAIR_D_CHAT_TEMPLATE_KWARGS, PAIR_D_RECIPE,
@@ -438,6 +439,7 @@ def decision_49_runner_config(wave_id: str) -> dict[str, Any]:
                       "max_total_backoff_seconds": 300.0},
         "production_ledger_allocation": decision_26_allocation(),
         "production_ledger_root": registered_roots(wave_id)["ledger_root"],
+        "runtime_disk_caps": dict(RUNTIME_DISK_CAPS),
     }
 
 
@@ -674,6 +676,10 @@ def build_production_freeze(spec: dict[str, Any]) -> dict[str, Any]:
         _fail("spec.runner_config must carry request-side "
               "chat_template_kwargs exactly {'preserve_thinking': True} "
               "(Decision 64); missing, false, or extra keys refuse")
+    if wave_id in ("L-A", "L-B") and config.get("runtime_disk_caps") != RUNTIME_DISK_CAPS:
+        _fail("spec.runner_config must carry the exact Decision 72 "
+              "runtime_disk_caps, same for every arm; missing or "
+              "drifted caps refuse")
     if config["model"] != serving["alias"] or config["local_base_url"] != serving["endpoint"]:
         _fail("runner_config model/endpoint must match the serving identity")
     for key in ("context", "max_input_tokens", "max_output_tokens",
@@ -881,6 +887,10 @@ def verify_production_freeze(freeze: dict[str, Any]) -> dict[str, Any]:
             preserve_thinking_provenance(freeze.get("config")) is None:
         _fail("Study L freeze config lacks exact request-side "
               "chat_template_kwargs {'preserve_thinking': True} (Decision 64)")
+    if freeze["wave_id"] in ("L-A", "L-B") and \
+            (freeze.get("config") or {}).get("runtime_disk_caps") != RUNTIME_DISK_CAPS:
+        _fail("Study L freeze config lacks the exact Decision 72 "
+              "runtime_disk_caps")
     return freeze
 
 
