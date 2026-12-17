@@ -24,6 +24,7 @@ from .context import (AUTHORED_TURN_EXCERPT_CHARS, OBSERVATION_MASK_RECENT_K,
 from .experiment import verify_freeze, verifier_provenance_of
 from .fleet import copy_path, is_fleet_task, validate_fleet_task
 from .isolation import DirectorySandbox, DockerSandbox, FleetContainerSandbox
+from .preflight import preserve_thinking_provenance
 from .production_isolation import require_isolated_copy, require_production_sandbox
 from .production_ledger import ProductionLedger, validate_allocation_config
 from .production_preservation import (
@@ -1957,6 +1958,11 @@ def _production_context(manifest):
     wave = cfg.get("wave_id")
     if wave not in PRODUCTION_WAVES:
         raise ValueError(f"production config must name wave_id in {PRODUCTION_WAVES}")
+    if wave in ("L-A", "L-B") and preserve_thinking_provenance(cfg) is None:
+        raise ValueError(
+            "Study L production config must carry request-side "
+            "chat_template_kwargs exactly {'preserve_thinking': True} "
+            "(Decision 64); missing, false, or extra keys refuse")
     allocation = cfg.get("production_ledger_allocation")
     if allocation is None:
         raise ValueError(

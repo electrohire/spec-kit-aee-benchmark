@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .fleet import is_fleet_task
+from .preflight import preserve_thinking_provenance
 from .production_drivers import (DriverError, _seal, _stamp,
                                  collect_pair_d_fingerprint,
                                  run_smoke_manifest)
@@ -23,8 +24,21 @@ from .production_isolation import validate_pair_d_fingerprint
 from .serving import LOOPBACK_LOCAL_BASE_URL
 from .store import Store
 
-SERVE_FIELDS = ("preserve_thinking", "grammar",
-                "max_input_tokens", "max_output_tokens")
+# Launch-side only; preserve_thinking is request-side (Decision 64).
+SERVE_FIELDS = ("grammar", "max_input_tokens", "max_output_tokens")
+
+
+def request_config_from_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Runner config from a freeze, candidate, manifest, or config."""
+    for candidate in (record.get("config"),
+                      (record.get("freeze") or {}).get("config")
+                      if isinstance(record.get("freeze"), Mapping) else None,
+                      record):
+        if isinstance(candidate, Mapping) and "chat_template_kwargs" in candidate:
+            return dict(candidate)
+    raise DriverError(
+        "request freeze carries no chat_template_kwargs config; "
+        "preserve_thinking cannot be sourced request-side (Decision 64)")
 
 
 def _progress(emit, clock, unit, done, total, message):
@@ -38,21 +52,30 @@ def validate_serve_record(record: Mapping[str, Any]) -> dict[str, Any]:
     return dict(record)
 
 
-def fingerprint_record(*, serve_record, endpoint=LOOPBACK_LOCAL_BASE_URL,
+def fingerprint_record(*, serve_record, request_config=None,
+                       endpoint=LOOPBACK_LOCAL_BASE_URL,
                        source=None, emit=print, clock=None):
-    """One metadata-only Pair D fingerprint, sealed."""
+    """One metadata-only Pair D fingerprint, sealed.
+
+    ``request_config`` is the freeze/smoke runner config whose exact
+    chat_template_kwargs prove preserve_thinking; without it the
+    validator refuses, however the serve record is staged.
+    """
     if isinstance(serve_record, Mapping):
         validate_serve_record(serve_record)
     _progress(emit, clock, "fingerprint", 0, 1, "collecting metadata")
     metadata, argv = (source() if source else
-                      collect_pair_d_fingerprint(endpoint, serve_record))
-    record = validate_pair_d_fingerprint(metadata, argv, endpoint=endpoint)
+                      collect_pair_d_fingerprint(
+                          endpoint, serve_record,
+                          request_config=request_config))
+    record = validate_pair_d_fingerprint(
+        metadata, argv, endpoint=endpoint, request_config=request_config)
     _progress(emit, clock, "fingerprint", 1, 1, record["status"])
     return _seal({"kind": "pair_d_fingerprint", "endpoint": endpoint,
                   "model_calls": 0, **record})
 
 
-def duration_proof(*, serve_record, hours: float = 3.0,
+def duration_proof(*, serve_record, request_config=None, hours: float = 3.0,
                    heartbeat_seconds: float = 300,
                    endpoint=LOOPBACK_LOCAL_BASE_URL, source=None,
                    emit=print, clock=None, sleep=time.sleep):
@@ -67,7 +90,8 @@ def duration_proof(*, serve_record, hours: float = 3.0,
         raise DriverError("heartbeat_seconds must be positive")
     now = clock or time.time
     total = max(1, math.ceil(hours * 3600 / heartbeat_seconds))
-    start = fingerprint_record(serve_record=serve_record, endpoint=endpoint,
+    start = fingerprint_record(serve_record=serve_record,
+                               request_config=request_config, endpoint=endpoint,
                                source=source, emit=emit, clock=clock)
     if not start["admitted"]:
         raise DriverError("duration proof refused: start fingerprint not admitted")
@@ -76,7 +100,8 @@ def duration_proof(*, serve_record, hours: float = 3.0,
         sleep(min(heartbeat_seconds, max(0.0, began + hours * 3600 - now())))
         _progress(emit, clock, "duration-heartbeats", i, total,
                   "serving identity held, zero scored spend")
-    end = fingerprint_record(serve_record=serve_record, endpoint=endpoint,
+    end = fingerprint_record(serve_record=serve_record,
+                             request_config=request_config, endpoint=endpoint,
                              source=source, emit=emit, clock=clock)
     ok = end["admitted"] and end.get("checks") == start.get("checks")
     return _seal({"kind": "duration_proof", "hours": hours,
@@ -93,7 +118,14 @@ def dual_smokes(root, smokes: Sequence[Mapping[str, Any]], ledger, *,
     """Fingerprint first, then exactly two ledger-reserved smokes."""
     if len(smokes) != 2:
         raise DriverError("dual smoke wrapper requires exactly two smokes")
-    fp = fingerprint_record(serve_record=serve_record, endpoint=endpoint,
+    configs = [(s.get("manifest") or {}).get("config") or {} for s in smokes]
+    if any(preserve_thinking_provenance(dict(c)) is None for c in configs):
+        raise DriverError(
+            "dual smokes refused: every smoke manifest must carry "
+            "request-side chat_template_kwargs exactly "
+            "{'preserve_thinking': True} (Decision 64)")
+    fp = fingerprint_record(serve_record=serve_record,
+                            request_config=configs[0], endpoint=endpoint,
                             source=fingerprint_source, emit=emit, clock=clock)
     if not fp["admitted"]:
         raise DriverError("dual smokes refused: fingerprint not admitted")

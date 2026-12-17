@@ -105,6 +105,13 @@ def wave_l0_schedule_entries() -> list[dict[str, Any]]:
 
 
 def wave_l0_config(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    # Historical as-run shape, deliberately not corrected here:
+    # L-0 sent no chat_template_kwargs, so preserve_thinking was
+    # not set request-side and its effective default is unproven
+    # (Decision 64 deviation, docs/protocol.md).  Never reuse this
+    # builder for production; L-A/L-B use decision_49_runner_config,
+    # which requires the exact request-side key, and the pilot is
+    # never pooled with the scored cohort.
     recipe = PAIR_D_RECIPE
     return {
         "schema_version": 1,

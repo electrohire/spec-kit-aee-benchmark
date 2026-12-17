@@ -52,6 +52,7 @@ def manifest(tmp_path):
          "attempt_id": "example__upstream-1--spec_kit--r1"}]
     return {"freeze_id": FREEZE, "harness_commit": "c" * 40,
             "config": {"production": True, "wave_id": "L-A",
+                       "chat_template_kwargs": {"preserve_thinking": True},
                        "production_preservation_roots": {
                            k: str(v) for k, v in roots(tmp_path).items()}},
             "tasks": {"tasks": tasks}, "schedule": schedule}

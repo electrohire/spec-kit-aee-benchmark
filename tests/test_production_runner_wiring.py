@@ -38,7 +38,7 @@ def manifest(tmp_path, *, production=True, fleet=False, wave_cap=250_000):
         # summary allocation (never accepted as the ledger config),
         # plus the full ruled ledger allocation and persistent root.
         cfg.update({
-            "production": True, "wave_id": "L-A",
+            "production": True, "wave_id": "L-A", "chat_template_kwargs": {"preserve_thinking": True},
             "allocation": {"ruling_record": "fixture", "tranche_id": "tranche-2"},
             "production_ledger_allocation": allocation(wave_cap),
             "production_ledger_root": str(tmp_path / "ledger"),

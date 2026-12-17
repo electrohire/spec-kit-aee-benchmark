@@ -385,6 +385,11 @@ def metadata(**over):
     return record
 
 
+REQUEST = {"chat_template_kwargs": {"preserve_thinking": True}}
+def _pair_d(metadata_, argv=(), **kw):
+    return validate_pair_d_fingerprint(metadata_, argv, request_config=REQUEST, **kw)
+
+
 ARGV = ["llama-server", "-m", "/models/Qwen3.8-27B-UD-Q5_K_XL.gguf",
         "--alias", "qwen3.8-27b-q5", "-c", "65536", "--parallel", "1",
         "--host", "127.0.0.1", "--port", "8080",
@@ -392,7 +397,7 @@ ARGV = ["llama-server", "-m", "/models/Qwen3.8-27B-UD-Q5_K_XL.gguf",
 
 
 def test_pair_d_eleven_of_eleven():
-    record = validate_pair_d_fingerprint(metadata(), ARGV)
+    record = _pair_d(metadata(), ARGV)
     assert record["admitted"] and record["exit_code"] == 0
     assert (record["passed"], record["total"]) == (11, 11)
     assert record["checks"]["parallel"] is True
@@ -403,12 +408,12 @@ def test_pair_d_parallel_is_load_bearing():
     for argv in ([a for a in ARGV if a not in ("--parallel", "1")],
                  [a if a != "1" else "4" for a in ARGV],
                  ARGV + ["--parallel", "2"]):
-        record = validate_pair_d_fingerprint(metadata(), argv)
+        record = _pair_d(metadata(), argv)
         assert not record["admitted"] and record["exit_code"] == 2
         assert record["checks"]["parallel"] is False
     # Metadata alone claiming parallel=1 does not admit.
-    assert not validate_pair_d_fingerprint(metadata(parallel=1), [])["admitted"]
-    assert not validate_pair_d_fingerprint(
+    assert not _pair_d(metadata(parallel=1), [])["admitted"]
+    assert not _pair_d(
         metadata(server_slots=4), ARGV)["admitted"]
 
 
@@ -417,13 +422,13 @@ def test_pair_d_refuses_drift_and_unreachable():
                  {"grammar": True}, {"preserve_thinking": False},
                  {"max_output_tokens": 8192.0}, {"alias": "other"},
                  {"endpoint": "http://127.0.0.1:9999/v1"}):
-        assert not validate_pair_d_fingerprint(metadata(**over), ARGV)["admitted"]
+        assert not _pair_d(metadata(**over), ARGV)["admitted"]
     # Argv contradicting clean metadata fails that field.
-    assert not validate_pair_d_fingerprint(
+    assert not _pair_d(
         metadata(), ARGV + ["--grammar-file", "g.gbnf"])["checks"]["grammar"]
-    assert not validate_pair_d_fingerprint(
+    assert not _pair_d(
         metadata(), [a.replace("65536", "32768") for a in ARGV])["admitted"]
-    unreachable = validate_pair_d_fingerprint(None, ARGV)
+    unreachable = _pair_d(None, ARGV)
     assert unreachable["exit_code"] == 3 and not unreachable["admitted"]
 
 

@@ -22,7 +22,8 @@ def matching():
 
 
 def test_matching_fingerprint_admits():
-    out = verify_serving(matching(), PAIR_D_RECIPE)
+    out = verify_serving(matching(), PAIR_D_RECIPE, request_config={
+        "chat_template_kwargs": {"preserve_thinking": True}})
     assert out["admitted"]
     assert all(out["checks"].values())
 

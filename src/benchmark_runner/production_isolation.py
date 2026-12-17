@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .isolation import docker_args
-from .preflight import PAIR_D_RECIPE
+from .preflight import PAIR_D_RECIPE, preserve_thinking_provenance
 from .serving import LOOPBACK_LOCAL_BASE_URL
 from .store import canonical, sha
 
@@ -1118,6 +1118,7 @@ def validate_pair_d_fingerprint(
     argv: Sequence[str] = (),
     *,
     endpoint: str = LOOPBACK_LOCAL_BASE_URL,
+    request_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pure 11/11 Pair D validator over supplied metadata and argv.
 
@@ -1128,6 +1129,10 @@ def validate_pair_d_fingerprint(
     the process listening on the serving port, bound to that PID by
     the driver. Parallel must be explicit in argv and equal 1; any
     argv field that contradicts the metadata fails that check.
+    ``preserve_thinking`` is derived only from ``request_config``
+    (the freeze config LocalProvider sends, Decision 64): a bare
+    metadata/serve true, or its absence in argv, is not proof, while
+    an argv contradiction still fails.
     Exit codes follow leg 2: 0 admitted, 2 refused, 3 unreachable
     (no metadata at all). Metadata only; nothing is contacted here.
     """
@@ -1137,11 +1142,17 @@ def validate_pair_d_fingerprint(
                       "total": len(PAIR_D_FINGERPRINT_FIELDS),
                       "failures": ["no serving metadata supplied"]})
     from_argv = _parse_argv(argv)
+    provenance = preserve_thinking_provenance(
+        dict(request_config) if isinstance(request_config, Mapping) else None)
     want = {**PAIR_D_RECIPE, "parallel": 1}
     checks, failures = {}, []
     for field in PAIR_D_FINGERPRINT_FIELDS:
         expected = want[field]
         supplied = metadata.get(field)
+        if field == "preserve_thinking":
+            supplied = True if provenance else None
+            if metadata.get(field) not in (None, True):
+                supplied = None
         if field == "parallel":
             # Parallel comes from the serving argv, never assumed and
             # never taken from the driver's own configuration alone.
@@ -1184,7 +1195,10 @@ def validate_pair_d_fingerprint(
         "endpoint_ok": endpoint_ok,
         "failures": failures,
         "fingerprint": {f: (from_argv.get("parallel") if f == "parallel"
+                            else True if f == "preserve_thinking" and provenance
+                            else None if f == "preserve_thinking"
                             else metadata.get(f))
                         for f in PAIR_D_FINGERPRINT_FIELDS},
+        "preserve_thinking_provenance": provenance,
         "argv_extracted": from_argv,
     })

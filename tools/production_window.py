@@ -19,7 +19,8 @@ from benchmark_runner.production_drivers import DriverError  # noqa: E402
 from benchmark_runner.production_ledger import ProductionLedger  # noqa: E402
 from benchmark_runner.production_window import (  # noqa: E402
     b43_pooled_extraction, combined_grading, dual_smokes, duration_proof,
-    eligible_rebuild, fingerprint_record, segment_command)
+    eligible_rebuild, fingerprint_record, request_config_from_record,
+    segment_command)
 from benchmark_runner.serving import LOOPBACK_LOCAL_BASE_URL  # noqa: E402
 from benchmark_runner.store import read_json, write_json  # noqa: E402
 
@@ -31,6 +32,9 @@ def parser():
     for name in ("fingerprint", "duration"):
         q = sub.add_parser(name)
         q.add_argument("--serve-record", type=Path, required=True)
+        q.add_argument("--request-freeze", type=Path, required=True,
+                       help="freeze/candidate/smoke manifest whose runner "
+                            "config proves request-side preserve_thinking")
         q.add_argument("--endpoint", default=LOOPBACK_LOCAL_BASE_URL)
         if name == "duration":
             q.add_argument("--hours", type=float, default=3.0)
@@ -62,12 +66,18 @@ def main(argv=None) -> int:
     a = parser().parse_args(argv)
     try:
         if a.command == "fingerprint":
-            record = fingerprint_record(serve_record=read_json(a.serve_record),
-                                        endpoint=a.endpoint)
+            record = fingerprint_record(
+                serve_record=read_json(a.serve_record),
+                request_config=request_config_from_record(
+                    read_json(a.request_freeze)),
+                endpoint=a.endpoint)
             code = record.get("exit_code", 0 if record["admitted"] else 2)
         elif a.command == "duration":
-            record = duration_proof(serve_record=read_json(a.serve_record),
-                                    hours=a.hours, endpoint=a.endpoint,
+            record = duration_proof(
+                serve_record=read_json(a.serve_record),
+                request_config=request_config_from_record(
+                    read_json(a.request_freeze)),
+                hours=a.hours, endpoint=a.endpoint,
                                     heartbeat_seconds=a.heartbeat_seconds)
             code = record["payload_exit_code"]
         elif a.command == "dual-smokes":
