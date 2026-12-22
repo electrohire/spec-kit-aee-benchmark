@@ -3,6 +3,7 @@
 All credentials are synthetic; no real key is ever used.
 """
 import json
+from urllib.parse import urlparse
 
 import pytest
 
@@ -195,7 +196,9 @@ def test_openrouter_price_snapshot_matches_openai_list():
     )
     assert OPENROUTER_PRICE_SNAPSHOT_ID == "openrouter-list-2026-09-22"
     assert "2026-09-22" in OPENROUTER_PRICE_SOURCE
-    assert "openrouter.ai" in OPENROUTER_PRICE_SOURCE
+    source_url = urlparse(OPENROUTER_PRICE_SOURCE.split()[0])
+    assert source_url.scheme == "https"
+    assert source_url.hostname == "openrouter.ai"
     assert OPENROUTER_PRICES == {"input": 10.0, "cached_input": 1.0, "output": 50.0}
     assert OPENROUTER_LONG_CONTEXT_PRICES == {"input": 20.0, "cached_input": 2.0, "output": 75.0}
     # The provider switch must not move any dollar amount: identical tiers.
@@ -243,7 +246,9 @@ def test_calibration_config_selects_openrouter_from_env(monkeypatch):
     assert cfg["provider"] == {"name": "openrouter"}
     assert cfg["price_snapshot_id"] == "openrouter-list-2026-09-22"
     assert cfg["prices"] == {"input": 10.0, "cached_input": 1.0, "output": 50.0}
-    assert cfg["price_source"].startswith("https://openrouter.ai")
+    cfg_source_url = urlparse(cfg["price_source"].split()[0])
+    assert cfg_source_url.scheme == "https"
+    assert cfg_source_url.hostname == "openrouter.ai"
     monkeypatch.setenv("BENCH_PROVIDER", "bogus")
     with pytest.raises(ValueError, match="unknown BENCH_PROVIDER"):
         calibration_config()
