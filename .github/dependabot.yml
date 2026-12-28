@@ -1,0 +1,56 @@
+version: 2
+
+# Frozen evidence (owner ruling, 2026-12-28): the manifests under
+# reports/local/**/frozen-inputs/ are archived evidence copies from completed
+# study runs. They are preserved byte-for-byte and are never edited. Their
+# Dependabot alerts were resolved by dismissal (reason: not_used) on
+# 2026-12-22, and Dependabot PR #136 (2026-12-28), which proposed editing a
+# frozen requirements file, was closed without merge for that reason.
+#
+# The two entries below exist only to stop Dependabot proposing updates for
+# those frozen paths: every dependency is ignored and the version-update PR
+# limit is 0. They name frozen directories only. No live manifest is listed:
+# the root uv.lock, tools/, the live tree's .specify/extensions requirements,
+# and the fleet image locks keep full Dependabot coverage through the
+# repository's Dependabot settings, unchanged by this file.
+updates:
+  - package-ecosystem: "uv"
+    directories:
+      - "reports/local/current-study-01/frozen-inputs"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-01/frozen-inputs"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-02/frozen-inputs"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-03/frozen-inputs"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-04/frozen-inputs"
+      - "reports/local/labelled-factbooks-10-20261019/setup-evidence/current-hallucination-10/frozen-inputs"
+      - "reports/local/labelled-factbooks-11-20261019/setup-evidence/current-hallucination-11/frozen-inputs"
+      - "reports/local/long-horizon-03/frozen-inputs"
+      - "reports/local/matched-repair-01/frozen-inputs"
+      - "reports/local/repeated-study-01-interrupted/frozen-inputs"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
+  - package-ecosystem: "pip"
+    directories:
+      - "reports/local/current-study-01/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/current-study-01/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-01/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-01/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-02/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-02/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-03/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-03/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-04/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/current-study-01/setup-evidence/current-workflow-calibration-04/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/labelled-factbooks-10-20261019/setup-evidence/current-hallucination-10/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/labelled-factbooks-10-20261019/setup-evidence/current-hallucination-10/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/labelled-factbooks-11-20261019/setup-evidence/current-hallucination-11/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/labelled-factbooks-11-20261019/setup-evidence/current-hallucination-11/frozen-inputs/.specify/extensions/evaluator"
+      - "reports/local/matched-repair-01/frozen-inputs/.specify/extensions/aee/requirements"
+      - "reports/local/repeated-study-01-interrupted/frozen-inputs/.specify/extensions/aee/requirements"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
